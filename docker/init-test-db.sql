@@ -1,0 +1,1 @@
+CREATE DATABASE stf_test;

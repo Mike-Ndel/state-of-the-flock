@@ -1,0 +1,16 @@
+node_modules
+dist
+.next
+coverage
+.env
+.env.local
+*.log
+.DS_Store
+Thumbs.db
+apps/api/generated
+apps/web/tsconfig.tsbuildinfo
+apps/api/tsconfig.tsbuildinfo
+packages/shared/dist
+packages/shared/tsconfig.tsbuildinfo
+.turbo
+.prisma

@@ -1,0 +1,21 @@
+{
+  "name": "state-of-the-flock",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.3.4",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @stf/api --filter @stf/web dev",
+    "dev:api": "pnpm --filter @stf/api dev",
+    "dev:web": "pnpm --filter @stf/web dev",
+    "build": "pnpm --filter @stf/shared build && pnpm --filter @stf/api build && pnpm --filter @stf/web build",
+    "typecheck": "pnpm --filter @stf/shared typecheck && pnpm --filter @stf/api typecheck && pnpm --filter @stf/web typecheck",
+    "test": "pnpm --filter @stf/api test && pnpm --filter @stf/web test",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "prisma:migrate": "pnpm --filter @stf/api prisma:migrate",
+    "prisma:seed": "pnpm --filter @stf/api prisma:seed"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

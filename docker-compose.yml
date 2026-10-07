@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: stf-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stf
+      POSTGRES_PASSWORD: stf
+      POSTGRES_DB: stf
+    ports:
+      - "5433:5432"
+    volumes:
+      - stf_pg_data:/var/lib/postgresql/data
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stf -d stf"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  stf_pg_data:
