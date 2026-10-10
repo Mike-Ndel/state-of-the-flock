@@ -1,19 +1,21 @@
 {
-  "name": "state-of-the-flock",
-  "private": true,
+  "name": "stf-platform",
   "version": "0.1.0",
-  "packageManager": "pnpm@12.3.4",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "pnpm --parallel --filter @stf/api --filter @stf/web dev",
-    "dev:api": "pnpm --filter @stf/api dev",
-    "dev:web": "pnpm --filter @stf/web dev",
-    "build": "pnpm --filter @stf/shared build && pnpm --filter @stf/api build && pnpm --filter @stf/web build",
-    "typecheck": "pnpm --filter @stf/shared typecheck && pnpm --filter @stf/api typecheck && pnpm --filter @stf/web typecheck",
-    "test": "pnpm --filter @stf/api test && pnpm --filter @stf/web test",
+    "dev:api": "npm run start:dev -w @stf/api",
+    "dev:web": "npm run dev -w @stf/web",
+    "build": "npm run build -w @stf/migration-pipeline && npm run build -w @stf/api && npm run build -w @stf/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test -w @stf/migration-pipeline && npm run test -w @stf/api",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
-    "prisma:migrate": "pnpm --filter @stf/api prisma:migrate",
-    "prisma:seed": "pnpm --filter @stf/api prisma:seed"
+    "prisma:migrate": "npm run prisma:migrate -w @stf/api",
+    "prisma:seed": "npm run prisma:seed -w @stf/api"
   },
   "engines": {
     "node": ">=20"

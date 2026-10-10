@@ -1,3 +1,8 @@
+// State of the Flock — Prisma schema
+// Milestone 1: P0 core system. Migration + Ministry models are DEFINED
+// (so P1/P2 don't require a breaking schema change) but not seeded or wired
+// into any UI/API flow yet (Ministry) / gated behind explicit review (Migration).
+
 generator client {
   provider = "prisma-client-js"
 }
@@ -7,52 +12,363 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum Role {
-  SUPER_ADMIN
-  GOVERNOR
-  OVERSEER
-  LEADER
+// ── Organizational structure ─────────────────────────────
+
+model Area {
+  id        String     @id @default(uuid())
+  name      String     @unique
+  isActive  Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  createdBy String
+  governors Governor[]
+  users     User[]     @relation("OverseerAreaScope")
+
+  @@map("areas")
 }
 
-model Organization {
-  id        String   @id @default(cuid())
-  name      String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  users     User[]
+model Service {
+  id        String     @id @default(uuid())
+  name      String     @unique // EXPERIENCE, JES, GES, FES, FLES, ...future
+  isActive  Boolean    @default(true)
+  governors Governor[]
+
+  @@map("services")
 }
+
+model Governor {
+  id          String     @id @default(uuid())
+  areaId      String
+  serviceId   String
+  displayName String
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  area        Area       @relation(fields: [areaId], references: [id])
+  service     Service    @relation(fields: [serviceId], references: [id])
+  bacentas    Bacenta[]
+  users       User[]     @relation("GovernorScope")
+  orgEvents   OrgEvent[]
+
+  @@map("governors")
+}
+
+model Bacenta {
+  id                   String    @id @default(uuid())
+  governorId           String
+  name                 String
+  predecessorBacentaId String?
+  isActive             Boolean   @default(true)
+  createdAt            DateTime  @default(now())
+
+  governor            Governor            @relation(fields: [governorId], references: [id])
+  predecessor         Bacenta?            @relation("BacentaHistory", fields: [predecessorBacentaId], references: [id])
+  successors           Bacenta[]           @relation("BacentaHistory")
+  people               Person[]
+  attendanceSessions   AttendanceSession[]
+  users                User[]              @relation("LeaderBacentaScope")
+  orgEventLinks        BacentaOrgEvent[]
+  sourceRef            MigrationSourceRef?
+
+  // Deliberately NOT @unique on `name` — two Bacentas may share a display
+  // name (e.g. "Damas" under Noella and under Ps Samuel) and are
+  // distinguished only by id/governorId, never by name.
+  @@index([name, governorId])
+  @@map("bacentas")
+}
+
+enum OrgEventType {
+  SPLIT
+  MERGE
+  RENAME
+  GOVERNOR_CHANGE
+  CLOSED
+}
+
+model OrgEvent {
+  id          String            @id @default(uuid())
+  eventType   OrgEventType
+  governorId  String?
+  description String
+  occurredOn  DateTime?
+  sourceNote  String
+  createdAt   DateTime          @default(now())
+  governor    Governor?         @relation(fields: [governorId], references: [id])
+  bacentas    BacentaOrgEvent[]
+
+  @@map("org_events")
+}
+
+model BacentaOrgEvent {
+  bacentaId  String
+  orgEventId String
+  role       String // "PREDECESSOR" | "SUCCESSOR"
+  bacenta    Bacenta  @relation(fields: [bacentaId], references: [id])
+  orgEvent   OrgEvent @relation(fields: [orgEventId], references: [id])
+
+  @@id([bacentaId, orgEventId, role])
+  @@map("bacenta_org_events")
+}
+
+// ── Ministries (schema reserved for P2 — not seeded, not wired up) ─────
+
+model Ministry {
+  id       String  @id @default(uuid())
+  name     String  @unique
+  isActive Boolean @default(true)
+
+  @@map("ministries")
+}
+
+// ── People ────────────────────────────────────────────────
+
+enum MigrationStatus {
+  MIGRATION_READY
+  CONFIRMED
+  NEEDS_REVIEW
+  DUPLICATE_CANDIDATE
+  DATA_CONFLICT
+  UNRESOLVED
+}
+
+model Person {
+  id           String                  @id @default(uuid())
+  stfCode      String                  @unique // "STF-#####"
+  fullName     String
+  phone        String?
+  isFirstTimer Boolean                 @default(false)
+  bacentaId    String
+  status       MigrationStatus         @default(MIGRATION_READY)
+  createdAt    DateTime                @default(now())
+
+  bacenta      Bacenta                 @relation(fields: [bacentaId], references: [id])
+  attendance   AttendanceRecord[]
+  user         User?
+  idGenLog     PersonIdGenerationLog?
+  followUps    FollowUp[]
+  sourceRef    MigrationSourceRef?
+
+  @@index([bacentaId])
+  @@map("people")
+}
+
+model PersonIdGenerationLog {
+  id                        String   @id @default(uuid())
+  personId                  String   @unique
+  generatedDuringMigration  Boolean  @default(true)
+  sourceWorksheet           String
+  sourceBacentaGroup        String
+  sourceRowReference        String
+  originalIdValue           String
+  generatedOn               DateTime @default(now())
+  generatedBy               String
+  person                    Person   @relation(fields: [personId], references: [id])
+
+  @@map("person_id_generation_log")
+}
+
+// ── Attendance ────────────────────────────────────────────
+
+enum SessionStatus {
+  OPEN
+  SUBMITTED
+  REVIEWED
+  LOCKED
+}
+
+model AttendanceSession {
+  id            String              @id @default(uuid())
+  bacentaId     String
+  sundayDate    DateTime
+  status        SessionStatus       @default(OPEN)
+  submittedById String?
+  submittedAt   DateTime?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  reviewNotes   String?
+  createdAt     DateTime            @default(now())
+
+  bacenta       Bacenta             @relation(fields: [bacentaId], references: [id])
+  records       AttendanceRecord[]
+
+  @@unique([bacentaId, sundayDate])
+  @@map("attendance_sessions")
+}
+
+model AttendanceRecord {
+  id         String   @id @default(uuid())
+  sessionId  String
+  personId   String
+  // Snapshot of the Bacenta the person belonged to AT THE TIME this record
+  // was created. Copied once from session.bacentaId and never updated —
+  // this is what makes attendance history immutable even if the person is
+  // later moved to a different Bacenta.
+  bacentaId  String
+  present    Boolean
+  recordedAt DateTime @default(now())
+
+  session    AttendanceSession @relation(fields: [sessionId], references: [id])
+  person     Person            @relation(fields: [personId], references: [id])
+
+  @@unique([sessionId, personId])
+  @@index([bacentaId])
+  @@map("attendance_records")
+}
+
+// ── Follow-up ────────────────────────────────────────────
+
+enum FollowUpType {
+  HOME_VISIT
+  PHONE_CALL
+  WHATSAPP
+  COUNSELING
+  OTHER
+}
+
+enum FollowUpStatus {
+  OPEN
+  DONE
+  OVERDUE
+}
+
+model FollowUp {
+  id          String         @id @default(uuid())
+  personId    String
+  type        FollowUpType
+  note        String?
+  dueDate     DateTime?
+  status      FollowUpStatus @default(OPEN)
+  createdById String
+  createdAt   DateTime       @default(now())
+  completedAt DateTime?
+
+  person      Person         @relation(fields: [personId], references: [id])
+
+  @@index([personId])
+  @@map("follow_ups")
+}
+
+// ── Users, Roles, Permissions ─────────────────────────────
 
 model User {
-  id             String         @id @default(cuid())
-  name           String
-  email          String         @unique
-  phone          String?        @unique
-  passwordHash   String
-  role           Role
-  organizationId String
-  organization   Organization   @relation(fields: [organizationId], references: [id])
-  governorId     String?
-  areaId         String?
-  bacentaId      String?
-  active         Boolean        @default(true)
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  refreshTokens  RefreshToken[]
+  id                 String    @id @default(uuid())
+  email              String?   @unique
+  phone              String?   @unique
+  passwordHash       String
+  roleId             String
+  // Exactly one of these is set, depending on role — enforced in the
+  // service layer (see users.service.ts), not just by convention:
+  //   GOVERNOR -> governorId, OVERSEER -> areaId, LEADER -> bacentaId,
+  //   SUPER_ADMIN -> none.
+  governorId         String?
+  areaId             String?
+  bacentaId          String?
+  personId           String?   @unique
+  isActive           Boolean   @default(true)
+  mustChangePassword Boolean   @default(true)
+  createdById        String
+  createdAt          DateTime  @default(now())
 
-  @@index([organizationId])
-  @@index([governorId])
-  @@index([areaId])
-  @@index([bacentaId])
+  role     Role      @relation(fields: [roleId], references: [id])
+  governor Governor? @relation("GovernorScope", fields: [governorId], references: [id])
+  area     Area?     @relation("OverseerAreaScope", fields: [areaId], references: [id])
+  bacenta  Bacenta?  @relation("LeaderBacentaScope", fields: [bacentaId], references: [id])
+  person   Person?   @relation(fields: [personId], references: [id])
+  auditLogs AuditLog[]
+  sessions  Session[]
+
+  @@map("users")
 }
 
-model RefreshToken {
-  id        String    @id @default(cuid())
-  userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tokenHash String    @unique
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
+model Role {
+  id          String           @id @default(uuid())
+  name        String           @unique // SUPER_ADMIN, OVERSEER, GOVERNOR, LEADER (+ MINISTRY_LEADER later)
+  permissions RolePermission[]
+  users       User[]
 
-  @@index([userId])
+  @@map("roles")
+}
+
+model Permission {
+  id    String           @id @default(uuid())
+  key   String           @unique // e.g. "attendance:submit", "user:create"
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id])
+  permission   Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model Session {
+  id           String    @id @default(uuid())
+  userId       String
+  refreshToken String    @unique
+  userAgent    String?
+  ipAddress    String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  user         User      @relation(fields: [userId], references: [id])
+
+  @@map("sessions")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id])
+
+  @@map("audit_logs")
+}
+
+// ── Migration pipeline ────────────────────────────────────
+
+model MigrationBatch {
+  id          String                 @id @default(uuid())
+  sourceFile  String
+  startedAt   DateTime               @default(now())
+  completedAt DateTime?
+  status      String
+  items       MigrationReviewItem[]
+
+  @@map("migration_batches")
+}
+
+model MigrationReviewItem {
+  id            String          @id @default(uuid())
+  batchId       String
+  recordType    String
+  status        MigrationStatus
+  sourceRef     Json
+  candidateData Json
+  conflictNotes String?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  resolution    String?
+  batch         MigrationBatch  @relation(fields: [batchId], references: [id])
+
+  @@map("migration_review_items")
+}
+
+model MigrationSourceRef {
+  id        String   @id @default(uuid())
+  personId  String?  @unique
+  bacentaId String?  @unique
+  worksheet String
+  rowNumber Int
+  person    Person?  @relation(fields: [personId], references: [id])
+  bacenta   Bacenta? @relation(fields: [bacentaId], references: [id])
+
+  @@map("migration_source_refs")
 }
