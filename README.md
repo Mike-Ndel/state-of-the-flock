@@ -29,4 +29,4 @@ Default Super Admin (change after first login):
 
 There is no public registration. Only a Super Admin can provision accounts.
 
-Postgres uses host port **5433** so it does not conflict with other local databases.
+Postgres uses host port **5434** so it does not conflict with other local databases.

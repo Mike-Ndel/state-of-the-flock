@@ -26,10 +26,24 @@ export default function LoginPage() {
       if (result.mustChangePassword) {
         router.push('/change-password');
       } else {
-        router.push('/dashboard');
+        // Fetch the user profile to determine role-based redirect.
+        // If this fails, clean up tokens so we don't leave a half-authenticated state.
+        let profile;
+        try {
+          profile = await authApi.me(result.accessToken);
+        } catch {
+          sessionStorage.removeItem('stf_access_token');
+          sessionStorage.removeItem('stf_refresh_token');
+          throw new Error('Unable to load your profile. Please try signing in again.');
+        }
+        if (profile.roleName === 'SUPER_ADMIN') {
+          router.push('/admin');
+        } else {
+          router.push('/dashboard');
+        }
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');
+      setError(err instanceof ApiError ? err.message : (err instanceof Error ? err.message : 'Something went wrong. Please try again.'));
     } finally {
       setLoading(false);
     }
@@ -55,7 +69,7 @@ export default function LoginPage() {
           )}
 
           <Button type="submit" fullWidth disabled={loading}>
-            {loading ? 'Signing in…' : 'Sign In'}
+            {loading ? 'Signing in...' : 'Sign In'}
           </Button>
         </form>
 

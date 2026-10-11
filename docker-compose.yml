@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: stf
       POSTGRES_DB: stf
     ports:
-      - "5433:5432"
+      - "5434:5432"
     volumes:
       - stf_pg_data:/var/lib/postgresql/data
       - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql
