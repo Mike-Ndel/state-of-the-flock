@@ -1,16 +1,107 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto } from './dto/create-user.dto';
+import { ListUsersQueryDto } from './dto/list-users-query.dto';
+import { AuthenticatedUser, OrgScope } from '../../common/types/authenticated-user.type';
 
 function generateTemporaryPassword(): string {
   return crypto.randomBytes(9).toString('base64url');
 }
 
+/**
+ * Safe select clause for user responses. NEVER returns passwordHash,
+ * session tokens, or other secrets — this is the single place that
+ * controls what leaves the API boundary for user records.
+ */
+const SAFE_USER_SELECT = {
+  id: true,
+  email: true,
+  phone: true,
+  isActive: true,
+  mustChangePassword: true,
+  createdAt: true,
+  createdById: true,
+  role: { select: { id: true, name: true } },
+  governor: { select: { id: true, displayName: true, areaId: true } },
+  area: { select: { id: true, name: true } },
+  bacenta: { select: { id: true, name: true, governorId: true } },
+} as const;
+
 @Injectable()
 export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Lists user accounts visible to the acting user's organizational scope.
+   *
+   * SUPER_ADMIN (scope ALL) sees every account.
+   * Non-SUPER_ADMIN roles: currently forbidden. If future milestones
+   * open this to lower roles, it MUST filter through scopeWhereClause().
+   */
+  async listUsers(actor: AuthenticatedUser, query: ListUsersQueryDto) {
+    if (actor.scope.type !== 'ALL') {
+      throw new ForbiddenException('Only Super Admins can list user accounts.');
+    }
+
+    const where: Record<string, unknown> = {};
+
+    // Role filter
+    if (query.roleName) {
+      where.role = { name: query.roleName };
+    }
+
+    // Active-status filter
+    if (query.isActive !== undefined) {
+      where.isActive = query.isActive === 'true';
+    }
+
+    // Free-text search: match against email, phone, or related entity names
+    if (query.search) {
+      const searchTerm = query.search.trim();
+      if (searchTerm) {
+        where.OR = [
+          { email: { contains: searchTerm, mode: 'insensitive' } },
+          { phone: { contains: searchTerm } },
+          { governor: { displayName: { contains: searchTerm, mode: 'insensitive' } } },
+          { area: { name: { contains: searchTerm, mode: 'insensitive' } } },
+          { bacenta: { name: { contains: searchTerm, mode: 'insensitive' } } },
+        ];
+      }
+    }
+
+    return this.prisma.user.findMany({
+      where,
+      select: SAFE_USER_SELECT,
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+  }
+
+  /**
+   * Retrieves a single user account by ID.
+   *
+   * Enforces organizational scope: a non-SUPER_ADMIN user cannot
+   * retrieve accounts outside their own scope boundary, which prevents
+   * information disclosure via ID guessing/enumeration.
+   */
+  async getUserById(actor: AuthenticatedUser, userId: string) {
+    if (actor.scope.type !== 'ALL') {
+      throw new ForbiddenException('Only Super Admins can view user account details.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: SAFE_USER_SELECT,
+    });
+
+    if (!user) {
+      throw new NotFoundException('User not found.');
+    }
+
+    return user;
+  }
 
   /**
    * Provisions a new user account. This is the ONLY way an account is
