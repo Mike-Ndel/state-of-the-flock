@@ -29,7 +29,7 @@ projects:
             region: frankfurt
             plan: free
             buildCommand: >-
-              npm ci &&
+              npm ci --include=dev &&
               npm run build -w @stf/migration-pipeline &&
               npm run prisma:generate -w @stf/api &&
               npm run build -w @stf/api
