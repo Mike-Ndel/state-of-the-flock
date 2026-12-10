@@ -113,7 +113,7 @@ The results below combine the completed PostgreSQL integration milestone reporte
 - Restore requires an explicit approved destination identity, checks the connected database identity, requires an empty destination and confirmation, and blocks production mode. No restore was executed during this release work.
 - Authentication uses validated production JWT configuration, exact HTTPS web origin, Secure/HttpOnly refresh cookies and CSRF controls. Bootstrap credentials remain a deliberate one-time seed operation, not routine deployment configuration.
 - Three Prisma migrations are required and present in the current working tree: `20260819000000_init`, `20261209120000_add_migration_source_fingerprints`, and `20261210120000_add_follow_up_assignment_and_completion_note`. The latter two are untracked at the current Git baseline and must be included in the reviewed release artifact.
-- `render.yaml` and `docs/staging-deployment.md` prepare a separate Frankfurt staging stack. The generated database is configured without public external access. The API uses `prisma migrate deploy` as a paid-plan pre-deploy command, never at application startup.
+- `render.yaml` and `docs/staging-deployment.md` describe a separate Frankfurt staging stack using Free services. The database is private by default. Because Free web services do not support pre-deploy commands, an operator must apply `prisma migrate deploy` locally through a temporary, narrowly allow-listed TLS connection; migrations never run at application startup.
 
 ## Remaining staging prerequisites
 
@@ -121,7 +121,7 @@ The results below combine the completed PostgreSQL integration milestone reporte
 2. Connect the repository to Render, review Blueprint resources and current costs, and approve staging-only provisioning. No Render account connection, resource creation, billing or deploy occurred during this task.
 3. Confirm the API and web generated HTTPS URLs; make `WEB_ORIGIN` exactly match the actual web origin before browser auth testing. Confirm trusted proxy behavior and cookie attributes in staging.
 4. Use an approved one-time operator procedure for bootstrap credentials; do not persist bootstrap values in routine service environment or run seed on each deploy.
-5. Back up the new staging database before the controlled migration step, run the Blueprint's `prisma migrate deploy` only against that staging database, then complete synthetic-data smoke tests and role-based acceptance.
+5. Back up the new staging database before the controlled migration step, run `npm run prisma:migrate:deploy` locally only against the positively verified staging database over a temporary restricted TLS connection, then complete synthetic-data smoke tests and role-based acceptance.
 6. Configure external encrypted backup storage, scheduling, retention and failure alerting; perform a restore exercise before relying on backups.
 7. Complete historical migration reconciliation against an authorized restored snapshot and workbook evidence before considering real church data. This document does not claim that historical data has been audited or imported.
 
