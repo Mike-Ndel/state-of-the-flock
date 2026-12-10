@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { authApi, ApiError } from '@/lib/api-client';
+import { authApi, ApiError, clearAuthTokens, getAccessToken } from '@/lib/api-client';
 
 export default function ChangePasswordPage() {
   const router = useRouter();
@@ -17,12 +17,9 @@ export default function ChangePasswordPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    const token = sessionStorage.getItem('stf_access_token');
-    if (!token) {
-      router.replace('/login');
-      return;
-    }
-    setAccessToken(token);
+    const token = getAccessToken();
+    if (token) setAccessToken(token);
+    else authApi.restoreSession().then(setAccessToken).catch(() => router.replace('/login'));
   }, [router]);
 
   async function handleSubmit(e: FormEvent) {
@@ -42,8 +39,8 @@ export default function ChangePasswordPage() {
     setLoading(true);
     try {
       await authApi.changePassword(accessToken, currentPassword, newPassword);
-      sessionStorage.removeItem('stf_access_token');
-      sessionStorage.removeItem('stf_refresh_token');
+      await authApi.logout().catch(() => undefined);
+      clearAuthTokens();
       router.push('/login');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');

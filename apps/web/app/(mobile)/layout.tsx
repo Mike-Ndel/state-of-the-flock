@@ -8,7 +8,7 @@ import { LoadingState } from '@/components/ui/StateMessage';
 
 function MobileShellInner({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { profile, loading } = useAuth();
+  const { profile, loading, error } = useAuth();
 
   const isSuperAdmin = !loading && profile !== null && profile.roleName === 'SUPER_ADMIN';
 
@@ -26,7 +26,10 @@ function MobileShellInner({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!profile || profile.roleName === 'SUPER_ADMIN') return null;
+  if (!profile) {
+    return error ? <div role="alert" className="mx-auto mt-12 max-w-md rounded-lg border border-border bg-white p-5 text-center text-sm text-text-secondary">{error}<button type="button" className="ml-2 font-medium text-primary underline" onClick={() => window.location.reload()}>Try again</button></div> : null;
+  }
+  if (profile.roleName === 'SUPER_ADMIN') return null;
 
   return (
     <div className="min-h-screen bg-bg-subtle pb-16">

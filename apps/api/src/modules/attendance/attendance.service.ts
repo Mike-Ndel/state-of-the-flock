@@ -10,6 +10,24 @@ import { assertInScope, attendanceSessionWhereForScope } from '../../common/scop
 export class AttendanceService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * Serialize writes and state transitions for one session. PostgreSQL keeps
+   * this row lock until the surrounding transaction commits or rolls back.
+   */
+  private async findLockedSessionForUser(tx: any, sessionId: string, actor: AuthenticatedUser) {
+    await tx.$queryRaw`SELECT id FROM attendance_sessions WHERE id = ${sessionId} FOR UPDATE`;
+
+    const session = await tx.attendanceSession.findUnique({
+      where: { id: sessionId },
+      include: { bacenta: { include: { governor: true } } },
+    });
+    if (!session) throw new NotFoundException(`Attendance session ${sessionId} does not exist.`);
+
+    assertInScope(actor.scope, { bacentaId: session.bacentaId, governorId: session.bacenta.governorId, areaId: session.bacenta.governor.areaId });
+
+    return session;
+  }
+
   async openSession(dto: OpenSessionDto, actor: AuthenticatedUser) {
     const bacenta = await this.prisma.bacenta.findUnique({ where: { id: dto.bacentaId }, include: { governor: true } });
     if (!bacenta) throw new NotFoundException(`Bacenta ${dto.bacentaId} does not exist.`);
@@ -72,76 +90,78 @@ export class AttendanceService {
   }
 
   async recordAttendance(sessionId: string, dto: RecordAttendanceDto, actor: AuthenticatedUser) {
-    const session = await this.findSessionForUser(sessionId, actor);
+    return this.prisma.$transaction(async (tx: any) => {
+      const session = await this.findLockedSessionForUser(tx, sessionId, actor);
+      if (session.status !== 'OPEN') {
+        throw new ConflictException(`Attendance session is ${session.status} and can no longer be edited.`);
+      }
 
-    if (session.status !== 'OPEN') {
-      throw new ConflictException(`Attendance session is ${session.status} and can no longer be edited.`);
-    }
+      const personIds = dto.marks.map((m) => m.personId);
+      const people = await tx.person.findMany({ where: { id: { in: personIds } } });
+      const invalid = people.filter((p: { bacentaId: string }) => p.bacentaId !== session.bacentaId);
+      if (invalid.length > 0 || people.length !== personIds.length) {
+        throw new BadRequestException("One or more people do not belong to this attendance session's Bacenta.");
+      }
 
-    const personIds = dto.marks.map((m) => m.personId);
-    const people = await this.prisma.person.findMany({ where: { id: { in: personIds } } });
-    const invalid = people.filter((p: { bacentaId: string }) => p.bacentaId !== session.bacentaId);
-    if (invalid.length > 0 || people.length !== personIds.length) {
-      throw new BadRequestException("One or more people do not belong to this attendance session's Bacenta.");
-    }
-
-    const results = await this.prisma.$transaction(
-      dto.marks.map((mark) =>
-        this.prisma.attendanceRecord.upsert({
+      const results = [];
+      for (const mark of dto.marks) {
+        results.push(await tx.attendanceRecord.upsert({
           where: { sessionId_personId: { sessionId, personId: mark.personId } },
           create: { sessionId, personId: mark.personId, bacentaId: session.bacentaId, present: mark.present },
           update: { present: mark.present },
-        }),
-      ),
-    );
+        }));
+      }
 
-    return results;
+      return results;
+    });
   }
 
   async submitSession(sessionId: string, actor: AuthenticatedUser) {
-    const session = await this.findSessionForUser(sessionId, actor);
+    return this.prisma.$transaction(async (tx: any) => {
+      const session = await this.findLockedSessionForUser(tx, sessionId, actor);
+      if (session.status !== 'OPEN') {
+        throw new ConflictException(`Attendance session is already ${session.status}; it cannot be submitted again.`);
+      }
 
-    if (session.status !== 'OPEN') {
-      throw new ConflictException(`Attendance session is already ${session.status}; it cannot be submitted again.`);
-    }
+      const updated = await tx.attendanceSession.update({
+        where: { id: sessionId },
+        data: { status: 'SUBMITTED', submittedById: actor.userId, submittedAt: new Date() },
+      });
 
-    const updated = await this.prisma.attendanceSession.update({
-      where: { id: sessionId },
-      data: { status: 'SUBMITTED', submittedById: actor.userId, submittedAt: new Date() },
+      await tx.auditLog.create({
+        data: { userId: actor.userId, action: 'ATTENDANCE_SUBMITTED', entityType: 'AttendanceSession', entityId: sessionId, metadata: { bacentaId: session.bacentaId, sundayDate: session.sundayDate } },
+      });
+
+      return updated;
     });
-
-    await this.prisma.auditLog.create({
-      data: { userId: actor.userId, action: 'ATTENDANCE_SUBMITTED', entityType: 'AttendanceSession', entityId: sessionId, metadata: { bacentaId: session.bacentaId, sundayDate: session.sundayDate } },
-    });
-
-    return updated;
   }
 
   async reviewSession(sessionId: string, dto: ReviewSessionDto, actor: AuthenticatedUser) {
-    const session = await this.findSessionForUser(sessionId, actor);
-
-    if (session.status !== 'SUBMITTED') {
-      throw new ConflictException(`Attendance session is ${session.status}; only a SUBMITTED session can be reviewed.`);
-    }
-
     if (dto.decision === 'RETURN' && !dto.reviewNotes?.trim()) {
       throw new BadRequestException('reviewNotes is required when returning a submission.');
     }
 
-    const updated = await this.prisma.attendanceSession.update({
-      where: { id: sessionId },
-      data: {
-        status: dto.decision === 'APPROVE' ? 'REVIEWED' : 'OPEN',
-        reviewedById: actor.userId,
-        reviewedAt: new Date(),
-        reviewNotes: dto.reviewNotes ?? null,
-      },
-    });
+    return this.prisma.$transaction(async (tx: any) => {
+      const session = await this.findLockedSessionForUser(tx, sessionId, actor);
+      if (session.status !== 'SUBMITTED') {
+        throw new ConflictException(`Attendance session is ${session.status}; only a SUBMITTED session can be reviewed.`);
+      }
 
-    await this.prisma.auditLog.create({
-      data: { userId: actor.userId, action: dto.decision === 'APPROVE' ? 'ATTENDANCE_APPROVED' : 'ATTENDANCE_RETURNED', entityType: 'AttendanceSession', entityId: sessionId, metadata: { reviewNotes: dto.reviewNotes ?? null } },
-    });
+      const updated = await tx.attendanceSession.update({
+        where: { id: sessionId },
+        data: {
+          status: dto.decision === 'APPROVE' ? 'REVIEWED' : 'OPEN',
+          reviewedById: actor.userId,
+          reviewedAt: new Date(),
+          reviewNotes: dto.reviewNotes ?? null,
+        },
+      });
 
-    return updated;
+      await tx.auditLog.create({
+        data: { userId: actor.userId, action: dto.decision === 'APPROVE' ? 'ATTENDANCE_APPROVED' : 'ATTENDANCE_RETURNED', entityType: 'AttendanceSession', entityId: sessionId, metadata: { reviewNotes: dto.reviewNotes ?? null } },
+      });
+
+      return updated;
+    });
   }
 }

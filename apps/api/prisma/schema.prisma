@@ -234,6 +234,8 @@ model FollowUp {
   personId    String
   type        FollowUpType
   note        String?
+  completionNote String?
+  assignedToId String?
   dueDate     DateTime?
   status      FollowUpStatus @default(OPEN)
   createdById String
@@ -241,8 +243,10 @@ model FollowUp {
   completedAt DateTime?
 
   person      Person         @relation(fields: [personId], references: [id])
+  assignedTo  User?          @relation("FollowUpAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
 
   @@index([personId])
+  @@index([assignedToId])
   @@map("follow_ups")
 }
 
@@ -274,6 +278,7 @@ model User {
   person   Person?   @relation(fields: [personId], references: [id])
   auditLogs AuditLog[]
   sessions  Session[]
+  assignedFollowUps FollowUp[] @relation("FollowUpAssignee")
 
   @@map("users")
 }
@@ -337,6 +342,7 @@ model AuditLog {
 model MigrationBatch {
   id          String                 @id @default(uuid())
   sourceFile  String
+  sourceFingerprint String?
   startedAt   DateTime               @default(now())
   completedAt DateTime?
   status      String
@@ -367,6 +373,7 @@ model MigrationSourceRef {
   bacentaId String?  @unique
   worksheet String
   rowNumber Int
+  sourceFingerprint String?
   person    Person?  @relation(fields: [personId], references: [id])
   bacenta   Bacenta? @relation(fields: [bacentaId], references: [id])
 

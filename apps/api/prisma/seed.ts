@@ -13,6 +13,7 @@
  */
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { getBootstrapAdminCredentials } from '../src/config/auth-config';
 
 const prisma = new PrismaClient();
 
@@ -88,6 +89,10 @@ const ROLE_PERMISSIONS: Record<string, readonly string[]> = {
 };
 
 async function main() {
+  // Validate before any database writes so production never partially seeds
+  // roles or permissions when bootstrap credentials are missing or unsafe.
+  const { email: bootstrapEmail, password: bootstrapPassword } = getBootstrapAdminCredentials();
+
   console.log('Seeding permissions...');
   for (const key of PERMISSIONS) {
     await prisma.permission.upsert({
@@ -118,9 +123,6 @@ async function main() {
 
   console.log('Seeding bootstrap Super Admin...');
   const superAdminRole = await prisma.role.findUniqueOrThrow({ where: { name: 'SUPER_ADMIN' } });
-
-  const bootstrapEmail = process.env.BOOTSTRAP_ADMIN_EMAIL ?? 'admin@firstlovechurch.local';
-  const bootstrapPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD ?? 'ChangeMe!12345';
 
   const existing = await prisma.user.findUnique({ where: { email: bootstrapEmail } });
   if (!existing) {

@@ -41,6 +41,24 @@ describe('isImportEligible — the core "never import unreviewed" guarantee', ()
     expect(isImportEligible({ status: 'DUPLICATE_CANDIDATE', resolution: 'MERGE' })).toBe(false);
   });
 
+  it('a persisted MERGE:<recordKey> resolution is NOT eligible, even if the source status was MIGRATION_READY', () => {
+    expect(isImportEligible({ status: 'MIGRATION_READY', resolution: 'MERGE:Governor A:12' })).toBe(false);
+  });
+
+  it('a canonical merge target is evaluated independently and still requires an eligible status or explicit approval', () => {
+    expect(isImportEligible({ status: 'NEEDS_REVIEW', resolution: null })).toBe(false);
+    expect(isImportEligible({ status: 'NEEDS_REVIEW', resolution: 'APPROVE' })).toBe(true);
+  });
+
+  it('a canonical target that is MIGRATION_READY remains eligible while its merged source is excluded', () => {
+    expect(isImportEligible({ status: 'MIGRATION_READY', resolution: null })).toBe(true);
+    expect(isImportEligible({ status: 'MIGRATION_READY', resolution: 'MERGE:Governor A:12' })).toBe(false);
+  });
+
+  it('unknown resolution values fail closed', () => {
+    expect(isImportEligible({ status: 'MIGRATION_READY', resolution: 'MERGED_TO:abc' })).toBe(false);
+  });
+
   it('REJECT always wins even if paired with a normally-eligible status (defense in depth against a bad resolution combination)', () => {
     expect(isImportEligible({ status: 'CONFIRMED', resolution: 'REJECT' })).toBe(false);
   });

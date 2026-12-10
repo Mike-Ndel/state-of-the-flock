@@ -15,13 +15,14 @@ function makeFakePrisma(overrides: any = {}) {
   };
 
   let idCounter = 0;
+  let transactionTail: Promise<void> = Promise.resolve();
   const nextId = (prefix: string) => `${prefix}-${++idCounter}`;
 
   const base: any = {
     __store: store,
     migrationBatch: {
       create: jest.fn(async ({ data }: any) => {
-        const batch = { id: nextId('batch'), ...data, startedAt: new Date(), completedAt: null };
+        const batch = { id: nextId('batch'), sourceFingerprint: 'test-workbook-fingerprint', ...data, startedAt: new Date(), completedAt: null };
         store.batches.set(batch.id, batch);
         return batch;
       }),
@@ -40,17 +41,31 @@ function makeFakePrisma(overrides: any = {}) {
         }
         return { count: data.length };
       }),
-      findMany: jest.fn(async ({ where }: any = {}) => {
-        return Array.from(store.items.values()).filter((i) => {
+      findMany: jest.fn(async ({ where, skip = 0, take }: any = {}) => {
+        const filtered = Array.from(store.items.values()).filter((i) => {
           if (where?.batchId && i.batchId !== where.batchId) return false;
           if (where?.recordType && i.recordType !== where.recordType) return false;
           if (where?.status && i.status !== where.status) return false;
+          if (where?.resolution === null && i.resolution !== null) return false;
+          if (typeof where?.resolution === 'string' && i.resolution !== where.resolution) return false;
+          if (where?.resolution?.startsWith && !i.resolution?.startsWith(where.resolution.startsWith)) return false;
           return true;
-        });
+        }).sort((a, b) => a.id.localeCompare(b.id));
+        return take === undefined ? filtered : filtered.slice(skip, skip + take);
       }),
+      count: jest.fn(async ({ where }: any = {}) => Array.from(store.items.values()).filter((i) => {
+        if (where?.batchId && i.batchId !== where.batchId) return false;
+        if (where?.recordType && i.recordType !== where.recordType) return false;
+        if (where?.status && i.status !== where.status) return false;
+        if (where?.resolution === null && i.resolution !== null) return false;
+        if (typeof where?.resolution === 'string' && i.resolution !== where.resolution) return false;
+        if (where?.resolution?.startsWith && !i.resolution?.startsWith(where.resolution.startsWith)) return false;
+        return true;
+      }).length),
       findUnique: jest.fn(async ({ where }: any) => store.items.get(where.id) ?? null),
       findFirst: jest.fn(async ({ where }: any) => {
         const all = Array.from(store.items.values()).filter((i) => i.batchId === where.batchId);
+        if (where.id) return all.find((i) => i.id === where.id) ?? null;
         if (where.sourceRef?.path) {
           return all.find((i) => i.sourceRef?.recordKey === where.sourceRef.equals) ?? null;
         }
@@ -63,7 +78,18 @@ function makeFakePrisma(overrides: any = {}) {
       }),
     },
     person: {
-      findUnique: jest.fn(async ({ where }: any) => store.people.get(where.stfCode) ?? null),
+      findUnique: jest.fn(async ({ where }: any) => {
+        const person = store.people.get(where.stfCode);
+        if (!person) return null;
+        const bacenta = store.bacentas.find((row) => row.id === person.bacentaId);
+        const governor = store.governors.find((row) => row.id === bacenta?.governorId);
+        const area = Array.from(store.areas.values()).find((row) => row.id === governor?.areaId);
+        const service = Array.from(store.services.values()).find((row) => row.id === governor?.serviceId);
+        return {
+          ...person,
+          bacenta: bacenta ? { ...bacenta, governor: governor ? { ...governor, area, service } : null } : person.bacenta ?? null,
+        };
+      }),
       create: jest.fn(async ({ data }: any) => {
         const person = { id: nextId('person'), ...data };
         store.people.set(person.stfCode, person);
@@ -102,10 +128,36 @@ function makeFakePrisma(overrides: any = {}) {
         return bac;
       }),
     },
-    migrationSourceRef: { create: jest.fn(async ({ data }: any) => { store.sourceRefs.push(data); return data; }) },
+    migrationSourceRef: { create: jest.fn(async ({ data }: any) => {
+      store.sourceRefs.push(data);
+      const person = Array.from(store.people.values()).find((row) => row.id === data.personId);
+      if (person) person.sourceRef = { worksheet: data.worksheet, rowNumber: data.rowNumber, sourceFingerprint: data.sourceFingerprint };
+      return data;
+    }) },
     personIdGenerationLog: { create: jest.fn(async ({ data }: any) => { store.idLogs.push(data); return data; }) },
     auditLog: { create: jest.fn().mockResolvedValue({}) },
-    $transaction: jest.fn(async (fn: any) => fn(base)),
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    $transaction: jest.fn(async (fn: any) => {
+      const previousTransaction = transactionTail;
+      let releaseTransaction!: () => void;
+      transactionTail = new Promise<void>((resolve) => { releaseTransaction = resolve; });
+      await previousTransaction;
+      const snapshot = {
+        batches: new Map(Array.from(store.batches, ([key, value]) => [key, { ...value }])),
+        items: new Map(Array.from(store.items, ([key, value]) => [key, { ...value }])),
+        people: new Map(Array.from(store.people, ([key, value]) => [key, { ...value }])),
+        areas: new Map(store.areas), services: new Map(store.services), governors: [...store.governors],
+        bacentas: [...store.bacentas], sourceRefs: [...store.sourceRefs], idLogs: [...store.idLogs],
+      };
+      try {
+        return await fn(base);
+      } catch (error) {
+        Object.assign(store, snapshot);
+        throw error;
+      } finally {
+        releaseTransaction();
+      }
+    }),
   };
 
   return { ...base, ...overrides };
@@ -134,13 +186,81 @@ function itemFixture(candidateOverrides: any = {}, itemOverrides: any = {}) {
     batchId: 'batch-1',
     recordType: 'PERSON',
     status: candidate.status,
-    sourceRef: { worksheet: candidate.source.worksheet, rowNumber: candidate.source.rowNumber, recordKey: candidate.recordKey },
+    sourceRef: candidate.source ? { worksheet: candidate.source.worksheet, rowNumber: candidate.source.rowNumber, recordKey: candidate.recordKey } : {},
     candidateData: candidate,
     ...itemOverrides,
   };
 }
 
+function existingPersonFromCandidate(candidate: any, id = 'existing-person', sourceRef = candidate.source, sourceFingerprint = 'test-workbook-fingerprint') {
+  return {
+    id,
+    stfCode: candidate.generatedStfCode ?? candidate.stfCodeRaw,
+    fullName: candidate.fullNameNormalized,
+    phone: candidate.phoneNormalized,
+    isFirstTimer: candidate.isFirstTimerRaw === 'First Timer',
+    sourceRef: sourceRef ? { worksheet: sourceRef.worksheet, rowNumber: sourceRef.rowNumber, sourceFingerprint } : null,
+    bacenta: {
+      name: candidate.bacentaGroupNormalized,
+      governor: {
+        displayName: candidate.governorDisplayName,
+        area: { name: candidate.areaLabel },
+        service: { name: candidate.serviceLabel },
+      },
+    },
+  };
+}
+
 describe('MigrationService', () => {
+  describe('listItems pagination', () => {
+    it('returns an accurate empty page and total-pages value', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      await expect(service.listItems('batch-1')).resolves.toEqual({ items: [], total: 0, page: 1, pageSize: 100, totalPages: 0 });
+    });
+
+    it('returns deterministic page boundaries and all items across batches larger than 100', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const fixtures = Array.from({ length: 105 }, (_, index) => itemFixture({ recordKey: `row-${String(index + 1).padStart(3, '0')}` }, { batchId: 'large-batch' }));
+      await prisma.migrationReviewItem.createMany({ data: fixtures });
+
+      const first = await service.listItems('large-batch');
+      const second = await service.listItems('large-batch', {}, '2', '100');
+      expect(first).toMatchObject({ total: 105, page: 1, pageSize: 100, totalPages: 2 });
+      expect(first.items).toHaveLength(100);
+      expect(second).toMatchObject({ total: 105, page: 2, pageSize: 100, totalPages: 2 });
+      expect(second.items).toHaveLength(5);
+      expect(new Set([...first.items, ...second.items].map((row: any) => row.id)).size).toBe(105);
+    });
+
+    it('applies status, record type, and resolution filters before counting and paging', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ status: 'NEEDS_REVIEW' }, { batchId: 'filtered', resolution: null }),
+        itemFixture({ status: 'NEEDS_REVIEW' }, { batchId: 'filtered', resolution: 'MERGE:row-1' }),
+        itemFixture({ status: 'MIGRATION_READY' }, { batchId: 'filtered', resolution: 'APPROVE' }),
+        { ...itemFixture({ status: 'NEEDS_REVIEW' }, { batchId: 'filtered', resolution: null }), recordType: 'BACENTA_PAIR' },
+      ] });
+
+      const unresolvedPeople = await service.listItems('filtered', { status: 'NEEDS_REVIEW', recordType: 'PERSON', resolution: 'unresolved' });
+      const mergedPeople = await service.listItems('filtered', { status: 'NEEDS_REVIEW', recordType: 'PERSON', resolution: 'MERGE' });
+      expect(unresolvedPeople).toMatchObject({ total: 1, totalPages: 1 });
+      expect(mergedPeople).toMatchObject({ total: 1, totalPages: 1 });
+      expect(mergedPeople.items[0].resolution).toBe('MERGE:row-1');
+    });
+
+    it('rejects invalid page parameters and caps oversized page sizes', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      await expect(service.listItems('batch-1', {}, '0')).rejects.toThrow(BadRequestException);
+      await expect(service.listItems('batch-1', {}, '1', 'nope')).rejects.toThrow(BadRequestException);
+      const result = await service.listItems('batch-1', {}, '1', '1000');
+      expect(result.pageSize).toBe(500);
+    });
+  });
+
   describe('resolveItem — duplicate candidate approval / rejection / keep-separate / merge', () => {
     it('approves a NEEDS_REVIEW item, making it eligible for import', async () => {
       const fakePrisma: any = makeFakePrisma();
@@ -186,6 +306,47 @@ describe('MigrationService', () => {
 
       await expect(service.resolveItem(batch.id, item.id, { resolution: 'MERGE' }, 'admin-1')).rejects.toThrow(BadRequestException);
       await expect(service.resolveItem(batch.id, item.id, { resolution: 'MERGE', mergeIntoRecordKey: 'does-not-exist' }, 'admin-1')).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects a merge target key for non-MERGE actions', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture({}, { batchId: batch.id })] });
+      const [item] = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
+      await expect(service.resolveItem(batch.id, item.id, { resolution: 'APPROVE', mergeIntoRecordKey: 'other-row' }, 'admin-1')).rejects.toThrow(BadRequestException);
+      expect(item.resolution).toBeNull();
+    });
+
+    it('prevents rejecting or merging a canonical target while merge sources still refer to it', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ recordKey: 'source-row' }, { batchId: batch.id, resolution: 'MERGE:target-row' }),
+        itemFixture({ recordKey: 'target-row' }, { batchId: batch.id }),
+      ] });
+      const rows = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
+      const target = rows.find((row: any) => row.sourceRef.recordKey === 'target-row');
+      await expect(service.resolveItem(batch.id, target.id, { resolution: 'REJECT' }, 'admin-1')).rejects.toThrow(ConflictException);
+      await expect(service.resolveItem(batch.id, target.id, { resolution: 'MERGE', mergeIntoRecordKey: 'another-row' }, 'admin-1')).rejects.toThrow(ConflictException);
+      expect(target.resolution).toBeNull();
+    });
+
+    it('stores a merge link only from a duplicate source to a distinct canonical person item', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ recordKey: 'source-row', status: 'DUPLICATE_CANDIDATE' }, { batchId: batch.id }),
+        itemFixture({ recordKey: 'canonical-row', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+      ] });
+      const [source] = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
+
+      await expect(service.resolveItem(batch.id, source.id, { resolution: 'MERGE', mergeIntoRecordKey: 'source-row' }, 'admin-1')).rejects.toThrow(BadRequestException);
+      const updated = await service.resolveItem(batch.id, source.id, { resolution: 'MERGE', mergeIntoRecordKey: 'canonical-row' }, 'admin-1');
+      expect(updated.resolution).toBe('MERGE:canonical-row');
+      expect((await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } }))[1].resolution).toBeNull();
     });
 
     it('rejects resolving an item that does not belong to the given batch', async () => {
@@ -242,6 +403,21 @@ describe('MigrationService', () => {
   });
 
   describe('approveAndImport — Camp Sonel duplicate candidates', () => {
+    it('imports the canonical merge target at most once and never imports its merged source row', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ stfCodeRaw: 'STF-30011', recordKey: 'source-row', status: 'MIGRATION_READY' }, { batchId: batch.id, resolution: 'MERGE:target-row' }),
+        itemFixture({ stfCodeRaw: 'STF-30012', recordKey: 'target-row', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+      ] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ createdCount: 1, eligibleCount: 1 });
+      expect(prisma.__store.people.has('STF-30011')).toBe(false);
+      expect(prisma.__store.people.has('STF-30012')).toBe(true);
+    });
+
     it('does NOT import a DUPLICATE_CANDIDATE (e.g. the Camp Sonel name-collision pattern) unless explicitly resolved', async () => {
       const fakePrisma: any = makeFakePrisma();
       const service = new MigrationService(fakePrisma);
@@ -254,7 +430,8 @@ describe('MigrationService', () => {
         ],
       });
 
-      await expect(service.approveAndImport(batch.id, 'admin-1')).rejects.toThrow(BadRequestException);
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ completed: false, unresolvedCount: 2, batchStatus: 'AWAITING_REVIEW' });
       expect(fakePrisma.__store.people.size).toBe(0);
     });
 
@@ -285,7 +462,9 @@ describe('MigrationService', () => {
       const service = new MigrationService(fakePrisma);
       const batch = await fakePrisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
       await fakePrisma.migrationReviewItem.createMany({ data: [itemFixture({ stfCodeRaw: 'STF-40001', phoneNormalized: '677128130', status: 'DUPLICATE_CANDIDATE' }, { batchId: batch.id })] });
-      await expect(service.approveAndImport(batch.id, 'admin-1')).rejects.toThrow(BadRequestException);
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ completed: false, unresolvedCount: 1, batchStatus: 'AWAITING_REVIEW' });
+      expect(fakePrisma.__store.people.size).toBe(0);
     });
   });
 
@@ -300,6 +479,8 @@ describe('MigrationService', () => {
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result.createdCount).toBe(1);
+      expect(result).toMatchObject({ completed: true, batchStatus: 'IMPORTED', unresolvedCount: 0, invalidCount: 0 });
+      expect((await fakePrisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('IMPORTED');
       expect(fakePrisma.__store.people.has('STF-04146')).toBe(true);
       expect(fakePrisma.__store.idLogs).toHaveLength(1);
       expect(fakePrisma.__store.idLogs[0]).toMatchObject({ originalIdValue: 'null' });
@@ -311,13 +492,63 @@ describe('MigrationService', () => {
       const fakePrisma: any = makeFakePrisma();
       const service = new MigrationService(fakePrisma);
       const batch = await fakePrisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
-      fakePrisma.__store.people.set('STF-50001', { id: 'existing-person', stfCode: 'STF-50001' });
+      const candidate = personCandidate({ stfCodeRaw: 'STF-50001' });
+      fakePrisma.__store.people.set('STF-50001', existingPersonFromCandidate(candidate));
 
-      await fakePrisma.migrationReviewItem.createMany({ data: [itemFixture({ stfCodeRaw: 'STF-50001', status: 'MIGRATION_READY' }, { batchId: batch.id })] });
+      await fakePrisma.migrationReviewItem.createMany({ data: [itemFixture({ ...candidate, status: 'MIGRATION_READY' }, { batchId: batch.id })] });
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result.createdCount).toBe(0);
       expect(result.skippedExistingCount).toBe(1);
+      expect(result).toMatchObject({ skippedCount: 1, completed: true, batchStatus: 'IMPORTED', unresolvedCount: 0 });
+    });
+
+    it('recognizes an existing STF code as the same historical person only when its migration source row matches', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      const candidate = personCandidate({ stfCodeRaw: 'STF-50011' });
+      prisma.__store.people.set('STF-50011', existingPersonFromCandidate(candidate, 'same-person'));
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture(candidate, { batchId: batch.id })] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ createdCount: 0, skippedExistingCount: 1, completed: true, unresolvedCount: 0 });
+      expect(prisma.__store.people.size).toBe(1);
+      expect(prisma.__store.people.get('STF-50011').id).toBe('same-person');
+    });
+
+    it('flags an STF code belonging to a different historical row instead of treating it as an idempotent match', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      prisma.__store.people.set('STF-50012', {
+        id: 'different-person', stfCode: 'STF-50012', fullName: 'Ama Example', phone: null,
+        isFirstTimer: false,
+        sourceRef: { worksheet: 'Governor B', rowNumber: 29, sourceFingerprint: 'test-workbook-fingerprint' },
+        bacenta: { name: 'Camp Sonel', governor: { displayName: 'Ps Marcel', area: { name: 'Area 1' }, service: { name: 'JES' } } },
+      });
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture({ stfCodeRaw: 'STF-50012' }, { batchId: batch.id })] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      const [reviewItem] = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
+      expect(result).toMatchObject({ createdCount: 0, skippedExistingCount: 0, invalidCount: 1, identityConflictCount: 1, unresolvedCount: 1, completed: false, batchStatus: 'AWAITING_REVIEW' });
+      expect(result.invalidItems[0].reasons[0]).toContain('Identity was not inferred from name or phone.');
+      expect(reviewItem.conflictNotes).toContain('Import blocked: STF code already belongs to an existing person');
+      expect(prisma.__store.people.get('STF-50012').id).toBe('different-person');
+      expect((await prisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('AWAITING_REVIEW');
+    });
+
+    it('leaves an STF collision unresolved when the existing person has no migration source reference', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      prisma.__store.people.set('STF-50013', { id: 'unknown-person', stfCode: 'STF-50013' });
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture({ stfCodeRaw: 'STF-50013' }, { batchId: batch.id })] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ skippedExistingCount: 0, identityConflictCount: 1, unresolvedCount: 1, completed: false });
+      expect(result.invalidItems[0].reasons[0]).toContain('no verified workbook fingerprint');
+      expect(prisma.__store.people.get('STF-50013').id).toBe('unknown-person');
     });
   });
 
@@ -345,9 +576,32 @@ describe('MigrationService', () => {
 
       const finalBatch = await fakePrisma.migrationBatch.findUnique({ where: { id: batch.id } });
       expect(finalBatch.status).not.toBe('IMPORTED');
+      expect(fakePrisma.__store.people.size).toBe(0);
+      expect(fakePrisma.__store.areas.size).toBe(0);
 
       const failureLog = fakePrisma.auditLog.create.mock.calls.find((c: any) => c[0].data.action === 'MIGRATION_IMPORT_FAILED');
       expect(failureLog).toBeDefined();
+      expect(failureLog[0].data.metadata).toEqual({ errorType: 'Error' });
+      expect(JSON.stringify(failureLog[0].data.metadata)).not.toContain('Simulated database failure');
+    });
+
+    it('rolls back the imported status if the transaction fails after completion would otherwise be recorded', async () => {
+      const prisma: any = makeFakePrisma();
+      const originalAuditCreate = prisma.auditLog.create;
+      prisma.auditLog.create = jest.fn(async ({ data }: any) => {
+        if (data.action === 'MIGRATION_IMPORT_COMPLETED') throw new Error('Completion audit failed');
+        return originalAuditCreate({ data });
+      });
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture({ status: 'MIGRATION_READY' }, { batchId: batch.id })] });
+
+      await expect(service.approveAndImport(batch.id, 'admin-1')).rejects.toThrow('Completion audit failed');
+
+      const finalBatch = await prisma.migrationBatch.findUnique({ where: { id: batch.id } });
+      expect(finalBatch).toMatchObject({ status: 'AWAITING_REVIEW', completedAt: null });
+      expect(prisma.__store.people.size).toBe(0);
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'MIGRATION_IMPORT_FAILED' }) }));
     });
 
     it('rejects re-importing an already-IMPORTED batch', async () => {
@@ -360,7 +614,54 @@ describe('MigrationService', () => {
   });
 
   describe('approveAndImport — prevention of importing unreviewed records', () => {
-    it('a batch containing ONLY NEEDS_REVIEW/DUPLICATE_CANDIDATE/UNRESOLVED items has zero eligible records and the import is rejected outright', async () => {
+    it('serializes a rejection racing an import so only one consistent disposition wins', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture({ status: 'MIGRATION_READY' }, { batchId: batch.id })] });
+      const [item] = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
+
+      const reject = service.resolveItem(batch.id, item.id, { resolution: 'REJECT' }, 'admin-1');
+      const importing = service.approveAndImport(batch.id, 'admin-2');
+      const [, result] = await Promise.all([reject, importing]);
+
+      expect(result).toMatchObject({ createdCount: 0, rejectedCount: 1, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED' });
+      expect(prisma.__store.people.size).toBe(0);
+      expect((await prisma.migrationReviewItem.findUnique({ where: { id: item.id } })).resolution).toBe('REJECT');
+    });
+
+    it('serializes simultaneous import requests and allows only one batch completion', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture({ stfCodeRaw: 'STF-79991', status: 'MIGRATION_READY' }, { batchId: batch.id })] });
+
+      const results = await Promise.allSettled([
+        service.approveAndImport(batch.id, 'admin-1'),
+        service.approveAndImport(batch.id, 'admin-2'),
+      ]);
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+      expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
+      expect(prisma.__store.people.size).toBe(1);
+      expect((await prisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('IMPORTED');
+    });
+
+    it('does not finalize a merge source when its canonical target is rejected or invalid', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ recordKey: 'source-row', status: 'DUPLICATE_CANDIDATE' }, { batchId: batch.id, resolution: 'MERGE:target-row' }),
+        itemFixture({ recordKey: 'target-row', status: 'NEEDS_REVIEW' }, { batchId: batch.id, resolution: 'REJECT' }),
+      ] });
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ completed: false, unresolvedCount: 1, mergedCount: 0, rejectedCount: 1, batchStatus: 'AWAITING_REVIEW' });
+      expect(result.invalidItems[0].reasons[0]).toContain('canonical merge target is rejected or merged');
+      expect(result.pendingItems).toHaveLength(0);
+    });
+
+    it('keeps a batch with only unresolved items pending and reports their count', async () => {
       const fakePrisma: any = makeFakePrisma();
       const service = new MigrationService(fakePrisma);
       const batch = await fakePrisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
@@ -373,8 +674,10 @@ describe('MigrationService', () => {
         ],
       });
 
-      await expect(service.approveAndImport(batch.id, 'admin-1')).rejects.toThrow(BadRequestException);
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ createdCount: 0, eligibleCount: 0, completed: false, batchStatus: 'AWAITING_REVIEW', unresolvedCount: 3 });
       expect(fakePrisma.__store.people.size).toBe(0);
+      expect((await fakePrisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('AWAITING_REVIEW');
     });
 
     it('a mixed batch imports ONLY the eligible items, leaving unreviewed ones untouched', async () => {
@@ -391,8 +694,102 @@ describe('MigrationService', () => {
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result.createdCount).toBe(1);
+      expect(result).toMatchObject({ completed: false, batchStatus: 'AWAITING_REVIEW', unresolvedCount: 1 });
       expect(fakePrisma.__store.people.has('STF-80001')).toBe(true);
       expect(fakePrisma.__store.people.has('STF-80002')).toBe(false);
+    });
+
+    it('does not silently skip an eligible record with a missing or malformed STF code', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ stfCodeRaw: null, status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-123', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+      ] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      const savedItems = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
+      expect(result).toMatchObject({ createdCount: 0, eligibleCount: 2, invalidCount: 2, unresolvedCount: 2, completed: false, batchStatus: 'AWAITING_REVIEW' });
+      expect(result.invalidItems).toHaveLength(2);
+      expect(result.invalidItems[0].reasons).toContain('A valid STF-##### code is required.');
+      expect(savedItems.every((row: any) => row.conflictNotes.includes('Import blocked:'))).toBe(true);
+      expect(prisma.__store.people.size).toBe(0);
+      expect((await prisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('AWAITING_REVIEW');
+    });
+
+    it('reports a missing source record and keeps the batch reviewable', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      const candidate = personCandidate({ source: undefined, status: 'MIGRATION_READY' });
+      await prisma.migrationReviewItem.createMany({ data: [itemFixture(candidate, { batchId: batch.id })] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ createdCount: 0, invalidCount: 1, unresolvedCount: 1, completed: false, batchStatus: 'AWAITING_REVIEW' });
+      expect(result.invalidItems[0].reasons).toContain('Source worksheet and positive row number are required.');
+      expect(prisma.__store.people.size).toBe(0);
+    });
+
+    it('marks a batch complete when every person is imported or explicitly rejected/merged', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ stfCodeRaw: 'STF-91001', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-91002', status: 'NEEDS_REVIEW' }, { batchId: batch.id, resolution: 'REJECT' }),
+        itemFixture({ stfCodeRaw: 'STF-91003', recordKey: 'source-row', status: 'DUPLICATE_CANDIDATE' }, { batchId: batch.id, resolution: 'MERGE:canonical-row' }),
+        itemFixture({ stfCodeRaw: 'STF-91004', recordKey: 'canonical-row', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+      ] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ createdCount: 2, rejectedCount: 1, mergedCount: 1, skippedCount: 2, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED' });
+      expect(prisma.__store.people.has('STF-91002')).toBe(false);
+      expect(prisma.__store.people.has('STF-91003')).toBe(false);
+      expect(prisma.__store.people.has('STF-91004')).toBe(true);
+      expect((await prisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('IMPORTED');
+    });
+
+    it('keeps both eligible rows unresolved when duplicate STF codes occur within the batch', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ stfCodeRaw: 'STF-92001', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-92001', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+      ] });
+
+      const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ createdCount: 0, invalidCount: 2, unresolvedCount: 2, completed: false });
+      expect(prisma.__store.people.size).toBe(0);
+    });
+
+    it('retries a partial batch without duplicating the person created by the first attempt', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ stfCodeRaw: 'STF-93001', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-93002', status: 'NEEDS_REVIEW' }, { batchId: batch.id }),
+      ] });
+
+      const first = await service.approveAndImport(batch.id, 'admin-1');
+      const firstImported = await prisma.person.findUnique({ where: { stfCode: 'STF-93001' } });
+      expect(firstImported).toMatchObject({
+        fullName: 'Test Person', phone: null, isFirstTimer: false,
+        sourceRef: { worksheet: 'Ps Marcel', rowNumber: 4 },
+        bacenta: { name: 'Camp Sonel', governor: { displayName: 'Ps Marcel', area: { name: 'Area 1' }, service: { name: 'JES' } } },
+      });
+      const [, unresolved] = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
+      await service.resolveItem(batch.id, unresolved.id, { resolution: 'APPROVE' }, 'admin-1');
+      const second = await service.approveAndImport(batch.id, 'admin-1');
+
+      expect(first).toMatchObject({ createdCount: 1, unresolvedCount: 1, completed: false });
+      expect(second.invalidItems).toEqual([]);
+      expect(second).toMatchObject({ createdCount: 1, skippedExistingCount: 1, completed: true, batchStatus: 'IMPORTED', unresolvedCount: 0 });
+      expect(prisma.__store.people.size).toBe(2);
+      expect(prisma.__store.people.has('STF-93001')).toBe(true);
+      expect(prisma.__store.people.has('STF-93002')).toBe(true);
     });
   });
 });

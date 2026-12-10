@@ -4,4 +4,8 @@ export class CompleteFollowUpDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  @IsOptional()
+  @IsString()
+  completionNote?: string;
 }

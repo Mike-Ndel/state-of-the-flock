@@ -96,7 +96,7 @@ export class AuthService {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
       include: {
-        role: true,
+        role: { include: { permissions: { include: { permission: true } } } },
         governor: { include: { area: true, service: true, bacentas: true } },
         area: true,
         bacenta: { include: { governor: true } },
@@ -108,6 +108,7 @@ export class AuthService {
       email: user.email,
       phone: user.phone,
       roleName: user.role.name,
+      permissions: user.role.permissions.map((rolePermission: { permission: { key: string } }) => rolePermission.permission.key),
       mustChangePassword: user.mustChangePassword,
       governor: user.governor,
       area: user.area,

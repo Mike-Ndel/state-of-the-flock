@@ -4,9 +4,9 @@ services:
     container_name: stf-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: stf
-      POSTGRES_PASSWORD: stf
-      POSTGRES_DB: stf
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the repository-root .env file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the repository-root .env file}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in the repository-root .env file}
     ports:
       - "5434:5432"
     volumes:

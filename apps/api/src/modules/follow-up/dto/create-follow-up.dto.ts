@@ -16,4 +16,8 @@ export class CreateFollowUpDto {
   @IsOptional()
   @IsDateString()
   dueDate?: string;
+
+  @IsOptional()
+  @IsString()
+  assignedToId?: string;
 }

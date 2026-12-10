@@ -110,29 +110,28 @@ describe('Admin landing page', () => {
     mockAuthValue = { profile: makeProfile('SUPER_ADMIN'), loading: false, logout: jest.fn() };
   });
 
-  it('displays user identity and Super Admin badge', () => {
-    render(<AdminLandingPage />);
-
+  it('displays the authenticated identity and Super Admin role in the current admin shell', () => {
+    render(<AdminLayout><AdminLandingPage /></AdminLayout>);
     expect(screen.getByText('test@flc.org')).toBeInTheDocument();
     expect(screen.getByText('Super Admin')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Welcome back, test' })).toBeInTheDocument();
   });
 
-  it('shows all four planned sections as coming soon', () => {
+  it('links to all four implemented Super Admin sections', () => {
     render(<AdminLandingPage />);
 
-    expect(screen.getByText('User Management')).toBeInTheDocument();
-    expect(screen.getByText('Organization Structure')).toBeInTheDocument();
-    expect(screen.getByText('Audit Logs')).toBeInTheDocument();
-    expect(screen.getByText('Data Migration')).toBeInTheDocument();
-
-    const comingSoonBadges = screen.getAllByText('Coming soon');
-    expect(comingSoonBadges).toHaveLength(4);
+    expect(screen.getByRole('link', { name: /User Management/ })).toHaveAttribute('href', '/admin/users');
+    expect(screen.getByRole('link', { name: /Organization Structure/ })).toHaveAttribute('href', '/admin/organization');
+    expect(screen.getByRole('link', { name: /Audit Logs/ })).toHaveAttribute('href', '/admin/audit-logs');
+    expect(screen.getByRole('link', { name: /Data Migration/ })).toHaveAttribute('href', '/admin/migration');
+    expect(screen.queryByText('Coming soon')).not.toBeInTheDocument();
   });
 
-  it('renders sign-out button', () => {
-    render(<AdminLandingPage />);
-
-    expect(screen.getByText('Sign Out')).toBeInTheDocument();
+  it('keeps the implemented admin destinations behind the SUPER_ADMIN role restriction', async () => {
+    mockAuthValue = { profile: makeProfile('GOVERNOR'), loading: false, logout: jest.fn() };
+    render(<AdminLayout><AdminLandingPage /></AdminLayout>);
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/dashboard'));
+    expect(screen.queryByRole('link', { name: /Data Migration/ })).not.toBeInTheDocument();
   });
 });
 

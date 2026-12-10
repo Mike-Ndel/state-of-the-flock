@@ -2,11 +2,10 @@
 
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
-import { authApi, UserProfile, ApiError } from './api-client';
+import { authApi, clearAuthTokens, getAccessToken, UserProfile, authSessionEvents } from './api-client';
 
 interface AuthContextValue {
   accessToken: string | null;
-  refreshToken: string | null;
   profile: UserProfile | null;
   loading: boolean;
   error: string | null;
@@ -17,53 +16,68 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [refreshToken, setRefreshToken] = useState<string | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(() => getAccessToken());
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const token = sessionStorage.getItem('stf_access_token');
-    const rToken = sessionStorage.getItem('stf_refresh_token');
-
-    if (!token) {
+    const onSessionExpired = () => {
+      clearAuthTokens();
+      setAccessToken(null);
+      setProfile(null);
+      setError('Session expired. Please sign in again.');
       router.replace('/login');
-      return;
-    }
+    };
+    const onTokensUpdated = () => {
+      setAccessToken(getAccessToken());
+      setError(null);
+    };
+    window.addEventListener(authSessionEvents.expired, onSessionExpired);
+    window.addEventListener(authSessionEvents.tokensUpdated, onTokensUpdated);
 
-    setAccessToken(token);
-    setRefreshToken(rToken);
+    const tokenPromise = getAccessToken()
+      ? Promise.resolve(getAccessToken() as string)
+      : authApi.restoreSession();
 
-    authApi
-      .me(token)
-      .then((p) => {
-        if (p.mustChangePassword) {
-          router.replace('/change-password');
-          return;
-        }
-        setProfile(p);
-      })
-      .catch((err) => {
-        sessionStorage.removeItem('stf_access_token');
-        sessionStorage.removeItem('stf_refresh_token');
-        setError(err instanceof ApiError ? err.message : 'Session expired. Please sign in again.');
-        router.replace('/login');
-      })
-      .finally(() => setLoading(false));
+    tokenPromise
+        .then((token) => {
+          setAccessToken(token);
+          return authApi.me(token);
+        })
+        .then((p) => {
+          if (p.mustChangePassword) {
+            router.replace('/change-password');
+            return;
+          }
+          setProfile(p);
+        })
+        .catch((err) => {
+          if (err?.status === 401) router.replace('/login');
+          // Network/5xx failures preserve the HttpOnly refresh session for retry.
+          setError(err instanceof Error ? err.message : 'Could not verify your session. Please try again.');
+        })
+        .finally(() => setLoading(false));
+
+    return () => {
+      window.removeEventListener(authSessionEvents.expired, onSessionExpired);
+      window.removeEventListener(authSessionEvents.tokensUpdated, onTokensUpdated);
+    };
   }, [router]);
 
   async function logout() {
-    if (refreshToken) {
-      await authApi.logout(refreshToken).catch(() => {});
+    try {
+      await authApi.logout();
+      setAccessToken(null);
+      setProfile(null);
+      router.push('/login');
+    } catch {
+      setError('Could not contact the server to end this session. Please try again.');
     }
-    sessionStorage.removeItem('stf_access_token');
-    sessionStorage.removeItem('stf_refresh_token');
-    router.push('/login');
   }
 
   return (
-    <AuthContext.Provider value={{ accessToken, refreshToken, profile, loading, error, logout }}>
+    <AuthContext.Provider value={{ accessToken, profile, loading, error, logout }}>
       {children}
     </AuthContext.Provider>
   );

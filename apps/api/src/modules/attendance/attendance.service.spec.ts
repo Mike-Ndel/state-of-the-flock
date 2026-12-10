@@ -14,9 +14,13 @@ function makeFakePrisma(overrides: any = {}) {
     person: { findMany: jest.fn().mockResolvedValue([{ id: 'p1', bacentaId: 'bac-A' }]) },
     attendanceRecord: { upsert: jest.fn(async ({ create }: any) => ({ id: 'rec-1', ...create })) },
     auditLog: { create: jest.fn().mockResolvedValue({}) },
-    $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
+    $queryRaw: jest.fn().mockResolvedValue([]),
   };
-  return { ...base, ...overrides };
+  const prisma = { ...base, ...overrides } as any;
+  prisma.$transaction = jest.fn(async (operation: any) =>
+    typeof operation === 'function' ? operation(prisma) : Promise.all(operation),
+  );
+  return prisma;
 }
 
 const governorAtBacentaA: AuthenticatedUser = {
@@ -83,6 +87,8 @@ describe('AttendanceService', () => {
       const result = await service.recordAttendance('sess-1', { marks: [{ personId: 'p1', present: true }] }, governorAtBacentaA);
       expect(result).toHaveLength(1);
       expect(fakePrisma.attendanceRecord.upsert).toHaveBeenCalledTimes(1);
+      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
     });
   });
 
@@ -93,6 +99,8 @@ describe('AttendanceService', () => {
       const service = new AttendanceService(fakePrisma);
       const result = await service.submitSession('sess-1', governorAtBacentaA);
       expect(result.status).toBe('SUBMITTED');
+      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
     });
 
     it('rejects submitting a session that is already SUBMITTED (core requirement: no double-submit)', async () => {
@@ -121,6 +129,8 @@ describe('AttendanceService', () => {
       const service = new AttendanceService(fakePrisma);
       const result = await service.reviewSession('sess-1', { decision: 'APPROVE' }, overseerAtArea1);
       expect(result.status).toBe('REVIEWED');
+      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
     });
 
     it('RETURN requires reviewNotes', async () => {

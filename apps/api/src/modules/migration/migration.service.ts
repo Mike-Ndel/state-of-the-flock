@@ -1,4 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { createHash } from 'crypto';
+import { readFileSync } from 'fs';
 import { runDryRun, ClassifiedPersonRecord } from '@stf/migration-pipeline';
 import { PrismaService } from '../prisma/prisma.service';
 import { StartDryRunDto } from './dto/start-dry-run.dto';
@@ -6,6 +8,60 @@ import { ResolveReviewItemDto } from './dto/resolve-review-item.dto';
 import { isImportEligible } from './eligibility';
 
 const DEFAULT_SOURCE_FILE = process.env.MIGRATION_SOURCE_FILE_PATH ?? '';
+
+function matchesImportedSourceIdentity(existingPerson: any, candidate: any, sourceFingerprint: string | null): boolean {
+  const sourceRef = existingPerson.sourceRef;
+  const bacenta = existingPerson.bacenta;
+  const governor = bacenta?.governor;
+  return Boolean(sourceFingerprint)
+    && sourceRef?.sourceFingerprint === sourceFingerprint
+    && sourceRef?.worksheet === candidate.source.worksheet
+    && sourceRef?.rowNumber === candidate.source.rowNumber
+    && existingPerson.fullName === candidate.fullNameNormalized
+    && (existingPerson.phone ?? null) === (candidate.phoneNormalized ?? null)
+    && existingPerson.isFirstTimer === (candidate.isFirstTimerRaw === 'First Timer')
+    && bacenta?.name === candidate.bacentaGroupNormalized
+    && governor?.displayName === candidate.governorDisplayName
+    && governor?.area?.name === candidate.areaLabel
+    && governor?.service?.name === candidate.serviceLabel;
+}
+
+function validateImportCandidate(item: any, requireCode = true): string[] {
+  const data = item.candidateData as any;
+  const reasons: string[] = [];
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return ['Candidate data is missing or invalid.'];
+
+  if (!data.source || typeof data.source.worksheet !== 'string' || !data.source.worksheet.trim() || !Number.isInteger(data.source.rowNumber) || data.source.rowNumber < 1) {
+    reasons.push('Source worksheet and positive row number are required.');
+  } else {
+    const sourceRef = item.sourceRef as any;
+    if (sourceRef?.worksheet !== data.source.worksheet || sourceRef?.rowNumber !== data.source.rowNumber || sourceRef?.recordKey !== data.recordKey) {
+      reasons.push('Review item source reference does not match the candidate source row.');
+    }
+  }
+
+  if (requireCode) {
+    const stfCode = typeof data.generatedStfCode === 'string' && data.generatedStfCode.trim()
+      ? data.generatedStfCode.trim()
+      : typeof data.stfCodeRaw === 'string' ? data.stfCodeRaw.trim() : '';
+    if (!/^STF-\d{5}$/.test(stfCode)) reasons.push('A valid STF-##### code is required.');
+  }
+
+  for (const [fieldName, label] of [
+    ['fullNameNormalized', 'Full name'],
+    ['areaLabel', 'Area'],
+    ['serviceLabel', 'Service'],
+    ['governorDisplayName', 'Governor'],
+    ['bacentaGroupNormalized', 'Bacenta'],
+  ]) {
+    if (typeof data[fieldName] !== 'string' || !data[fieldName].trim()) reasons.push(`${label} is required.`);
+  }
+  return reasons;
+}
+
+async function lockMigrationBatch(tx: any, batchId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM migration_batches WHERE id = ${batchId} FOR UPDATE`;
+}
 
 @Injectable()
 export class MigrationService {
@@ -17,9 +73,10 @@ export class MigrationService {
       throw new BadRequestException('No source file path provided and no MIGRATION_SOURCE_FILE_PATH configured.');
     }
 
+    const sourceFingerprint = createHash('sha256').update(readFileSync(filePath)).digest('hex');
     const { report, classifiedRecords } = runDryRun(filePath);
 
-    const batch = await this.prisma.migrationBatch.create({ data: { sourceFile: filePath, status: 'AWAITING_REVIEW' } });
+    const batch = await this.prisma.migrationBatch.create({ data: { sourceFile: filePath, sourceFingerprint, status: 'AWAITING_REVIEW' } });
 
     await this.prisma.migrationReviewItem.createMany({
       data: classifiedRecords.map((r: ClassifiedPersonRecord) => ({
@@ -59,59 +116,112 @@ export class MigrationService {
     const items = await this.prisma.migrationReviewItem.findMany({ where: { batchId } });
     const countsByStatus: Record<string, number> = {};
     let eligibleCount = 0;
+    let personCount = 0;
+    let finalDispositionCount = 0;
+    let rejectedCount = 0;
+    let mergedCount = 0;
     for (const item of items) {
       if (item.recordType !== 'PERSON') continue;
+      personCount++;
       countsByStatus[item.status] = (countsByStatus[item.status] ?? 0) + 1;
-      if (isImportEligible({ status: item.status as any, resolution: item.resolution })) eligibleCount++;
+      if (isImportEligible({ status: item.status as any, resolution: item.resolution })) {
+        eligibleCount++;
+        finalDispositionCount++;
+      } else if (item.resolution === 'REJECT') {
+        rejectedCount++;
+        finalDispositionCount++;
+      } else if (typeof item.resolution === 'string' && /^MERGE:.+/.test(item.resolution)) {
+        mergedCount++;
+        finalDispositionCount++;
+      }
     }
 
-    return { ...batch, countsByStatus, eligibleForImportCount: eligibleCount, totalItems: items.length };
+    return { ...batch, countsByStatus, eligibleForImportCount: eligibleCount, personCount, finalDispositionCount, rejectedCount, mergedCount, totalItems: items.length };
   }
 
-  async listItems(batchId: string, filters: { status?: string; recordType?: string; resolution?: string } = {}, take = 100) {
+  async listItems(
+    batchId: string,
+    filters: { status?: string; recordType?: string; resolution?: string } = {},
+    pageValue?: string,
+    pageSizeValue?: string,
+  ) {
+    const page = pageValue === undefined ? 1 : Number(pageValue);
+    const requestedPageSize = pageSizeValue === undefined ? 100 : Number(pageSizeValue);
+    if (!Number.isInteger(page) || page < 1) throw new BadRequestException('page must be a positive integer.');
+    if (!Number.isInteger(requestedPageSize) || requestedPageSize < 1) throw new BadRequestException('pageSize must be a positive integer.');
+    const pageSize = Math.min(requestedPageSize, 500);
     const where: any = { batchId };
     if (filters.status) where.status = filters.status;
     if (filters.recordType) where.recordType = filters.recordType;
     if (filters.resolution === 'unresolved') where.resolution = null;
+    else if (filters.resolution === 'MERGE') where.resolution = { startsWith: 'MERGE:' };
     else if (filters.resolution) where.resolution = filters.resolution;
 
-    return this.prisma.migrationReviewItem.findMany({ where, take: Math.min(take, 500), orderBy: { id: 'asc' } });
+    const [items, total] = await Promise.all([
+      this.prisma.migrationReviewItem.findMany({ where, skip: (page - 1) * pageSize, take: pageSize, orderBy: { id: 'asc' } }),
+      this.prisma.migrationReviewItem.count({ where }),
+    ]);
+    return { items, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
 
   async resolveItem(batchId: string, itemId: string, dto: ResolveReviewItemDto, actorId: string) {
-    const item = await this.prisma.migrationReviewItem.findUnique({ where: { id: itemId } });
-    if (!item || item.batchId !== batchId) {
-      throw new NotFoundException(`Review item ${itemId} not found in batch ${batchId}.`);
-    }
+    return this.prisma.$transaction(async (tx: any) => {
+      await lockMigrationBatch(tx, batchId);
+      const batch = await tx.migrationBatch.findUnique({ where: { id: batchId } });
+      if (!batch) throw new NotFoundException(`Migration batch ${batchId} does not exist.`);
+      if (batch.status === 'IMPORTED') throw new ConflictException('An imported batch can no longer be changed.');
 
-    if (dto.resolution === 'MERGE' && !dto.mergeIntoRecordKey) {
-      throw new BadRequestException('mergeIntoRecordKey is required when resolution is MERGE.');
-    }
+      const item = await tx.migrationReviewItem.findFirst({ where: { id: itemId, batchId } });
+      if (!item) throw new NotFoundException(`Review item ${itemId} not found in batch ${batchId}.`);
 
-    if (dto.resolution === 'MERGE') {
-      const targetExists = await this.prisma.migrationReviewItem.findFirst({
-        where: { batchId, sourceRef: { path: ['recordKey'], equals: dto.mergeIntoRecordKey } },
-      });
-      if (!targetExists) {
-        throw new BadRequestException(`mergeIntoRecordKey "${dto.mergeIntoRecordKey}" does not match any item in this batch.`);
+      if (dto.resolution === 'MERGE' && !dto.mergeIntoRecordKey?.trim()) {
+        throw new BadRequestException('mergeIntoRecordKey is required when resolution is MERGE.');
       }
-    }
+      if (dto.resolution !== 'MERGE' && dto.mergeIntoRecordKey !== undefined) {
+        throw new BadRequestException('mergeIntoRecordKey is only valid when resolution is MERGE.');
+      }
 
-    const updated = await this.prisma.migrationReviewItem.update({
-      where: { id: itemId },
-      data: {
-        resolution: dto.mergeIntoRecordKey ? `MERGE:${dto.mergeIntoRecordKey}` : dto.resolution,
-        conflictNotes: dto.notes ?? null,
-        reviewedById: actorId,
-        reviewedAt: new Date(),
-      },
+      const items = await tx.migrationReviewItem.findMany({ where: { batchId, recordType: 'PERSON' } });
+      const recordKey = (item.sourceRef as any)?.recordKey;
+      const incomingMergeSources = recordKey
+        ? items.filter((row: any) => row.id !== item.id && row.resolution === `MERGE:${recordKey}`)
+        : [];
+      if (incomingMergeSources.length && (dto.resolution === 'REJECT' || dto.resolution === 'MERGE')) {
+        throw new ConflictException('This record is the canonical target of merged sources. Re-resolve those sources before rejecting or merging it.');
+      }
+
+      if (dto.resolution === 'MERGE') {
+        if (item.recordType !== 'PERSON') throw new BadRequestException('Only person records can be merged.');
+        const targets = items.filter((row: any) => (row.sourceRef as any)?.recordKey === dto.mergeIntoRecordKey);
+        const target = targets.length === 1 ? targets[0] : null;
+        if (!target || target.recordType !== 'PERSON' || target.id === item.id) {
+          throw new BadRequestException(`mergeIntoRecordKey "${dto.mergeIntoRecordKey}" must identify exactly one other person item in this batch.`);
+        }
+        if (target.resolution === 'REJECT' || target.resolution?.startsWith('MERGE:')) {
+          throw new BadRequestException('The merge target is already rejected or merged and cannot be the canonical record.');
+        }
+        const targetKey = (target.sourceRef as any)?.recordKey;
+        if (targetKey && items.some((row: any) => row.id !== target.id && row.resolution === `MERGE:${targetKey}`)) {
+          throw new ConflictException('This record is already a canonical target. Re-resolve its merged sources before merging it.');
+        }
+      }
+
+      const updated = await tx.migrationReviewItem.update({
+        where: { id: itemId },
+        data: {
+          resolution: dto.resolution === 'MERGE' ? `MERGE:${dto.mergeIntoRecordKey!.trim()}` : dto.resolution,
+          conflictNotes: dto.notes ?? null,
+          reviewedById: actorId,
+          reviewedAt: new Date(),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: { userId: actorId, action: 'MIGRATION_ITEM_RESOLVED', entityType: 'MigrationReviewItem', entityId: itemId, metadata: { resolution: dto.resolution, mergeIntoRecordKey: dto.mergeIntoRecordKey, notes: dto.notes } },
+      });
+
+      return updated;
     });
-
-    await this.prisma.auditLog.create({
-      data: { userId: actorId, action: 'MIGRATION_ITEM_RESOLVED', entityType: 'MigrationReviewItem', entityId: itemId, metadata: { resolution: dto.resolution, mergeIntoRecordKey: dto.mergeIntoRecordKey, notes: dto.notes } },
-    });
-
-    return updated;
   }
 
   /**
@@ -120,31 +230,71 @@ export class MigrationService {
    * nothing written in this call persists.
    */
   async approveAndImport(batchId: string, actorId: string) {
-    const batch = await this.prisma.migrationBatch.findUnique({ where: { id: batchId } });
-    if (!batch) throw new NotFoundException(`Migration batch ${batchId} does not exist.`);
-    if (batch.status === 'IMPORTED') throw new ConflictException('This batch has already been imported.');
-
-    const items = await this.prisma.migrationReviewItem.findMany({ where: { batchId, recordType: 'PERSON' } });
-    const eligibleItems = items.filter((i: any) => isImportEligible({ status: i.status, resolution: i.resolution }));
-
-    if (eligibleItems.length === 0) {
-      throw new BadRequestException('No records in this batch are currently eligible for import.');
-    }
-
     try {
       const result = await this.prisma.$transaction(async (tx: any) => {
-        let createdCount = 0;
-        let skippedExistingCount = 0;
+        await lockMigrationBatch(tx, batchId);
+        const batch = await tx.migrationBatch.findUnique({ where: { id: batchId } });
+        if (!batch) throw new NotFoundException(`Migration batch ${batchId} does not exist.`);
+        if (batch.status === 'IMPORTED') throw new ConflictException('This batch has already been imported.');
+        if (!batch.sourceFingerprint) {
+          throw new ConflictException('This batch has no verified workbook fingerprint. Start a new dry-run before importing.');
+        }
 
+        // Read every review decision after locking the batch. resolveItem uses
+        // the same lock, so import and review are serialized per batch.
+        const items = await tx.migrationReviewItem.findMany({ where: { batchId, recordType: 'PERSON' } });
+        const eligibleItems = items.filter((item: any) => isImportEligible({ status: item.status, resolution: item.resolution }));
+        const codeCounts = new Map<string, number>();
         for (const item of eligibleItems) {
           const data = item.candidateData as any;
+          const code = typeof data?.generatedStfCode === 'string' && data.generatedStfCode.trim()
+            ? data.generatedStfCode.trim()
+            : typeof data?.stfCodeRaw === 'string' ? data.stfCodeRaw.trim() : '';
+          if (code) codeCounts.set(code, (codeCounts.get(code) ?? 0) + 1);
+        }
 
-          const stfCode: string | null = data.generatedStfCode ?? data.stfCodeRaw;
-          if (!stfCode) continue;
+        const invalidById = new Map<string, { item: any; reasons: string[] }>();
+        const pendingMergeById = new Map<string, { item: any; reason: string }>();
+        const addInvalid = (item: any, reason: string) => {
+          const existing = invalidById.get(item.id);
+          if (existing) {
+            if (!existing.reasons.includes(reason)) existing.reasons.push(reason);
+          } else {
+            invalidById.set(item.id, { item, reasons: [reason] });
+          }
+          pendingMergeById.delete(item.id);
+        };
+        const validatedItems: Array<{ item: any; data: any; stfCode: string }> = [];
+        for (const item of eligibleItems) {
+          const data = item.candidateData as any;
+          const stfCode = typeof data?.generatedStfCode === 'string' && data.generatedStfCode.trim()
+            ? data.generatedStfCode.trim()
+            : typeof data?.stfCodeRaw === 'string' ? data.stfCodeRaw.trim() : '';
+          const reasons = validateImportCandidate(item);
+          if (stfCode && (codeCounts.get(stfCode) ?? 0) > 1) reasons.push('This STF code is assigned to multiple eligible records in the same batch.');
+          if (reasons.length) reasons.forEach((reason) => addInvalid(item, reason));
+          else validatedItems.push({ item, data, stfCode });
+        }
 
-          const existingPerson = await tx.person.findUnique({ where: { stfCode } });
+        let createdCount = 0;
+        let skippedExistingCount = 0;
+        const completedItemIds = new Set<string>();
+
+        for (const { item, data, stfCode } of validatedItems) {
+          const existingPerson = await tx.person.findUnique({
+            where: { stfCode },
+            include: { sourceRef: true, bacenta: { include: { governor: { include: { area: true, service: true } } } } },
+          });
           if (existingPerson) {
-            skippedExistingCount++;
+            if (matchesImportedSourceIdentity(existingPerson, data, batch.sourceFingerprint)) {
+              skippedExistingCount++;
+              completedItemIds.add(item.id);
+            } else {
+              const reason = existingPerson.sourceRef?.sourceFingerprint
+                ? `STF code already belongs to an existing person whose workbook fingerprint, source row, or stored person/organization details do not match ${data.source.worksheet}:${data.source.rowNumber}. Identity was not inferred from name or phone.`
+                : 'STF code already exists, but its migration source has no verified workbook fingerprint. Identity could not be confirmed; no record was skipped or merged.';
+              addInvalid(item, reason);
+            }
             continue;
           }
 
@@ -161,7 +311,7 @@ export class MigrationService {
             data: { stfCode, fullName: data.fullNameNormalized, phone: data.phoneNormalized, isFirstTimer: data.isFirstTimerRaw === 'First Timer', bacentaId: bacenta.id, status: item.status },
           });
 
-          await tx.migrationSourceRef.create({ data: { personId: person.id, worksheet: data.source.worksheet, rowNumber: data.source.rowNumber } });
+          await tx.migrationSourceRef.create({ data: { personId: person.id, worksheet: data.source.worksheet, rowNumber: data.source.rowNumber, sourceFingerprint: batch.sourceFingerprint } });
 
           if (data.generatedStfCode) {
             await tx.personIdGenerationLog.create({
@@ -170,21 +320,128 @@ export class MigrationService {
           }
 
           createdCount++;
+          completedItemIds.add(item.id);
         }
 
-        await tx.migrationBatch.update({ where: { id: batchId }, data: { status: 'IMPORTED', completedAt: new Date() } });
+        const merges = items.filter((item: any) => typeof item.resolution === 'string' && item.resolution.startsWith('MERGE:'));
+        const finalMergeIds = new Set<string>();
+        const keyedItems = new Map<string, any[]>();
+        for (const item of items) {
+          const key = (item.sourceRef as any)?.recordKey;
+          if (typeof key === 'string' && key) keyedItems.set(key, [...(keyedItems.get(key) ?? []), item]);
+        }
+        for (const sourceItem of merges) {
+          if (sourceItem.recordType !== 'PERSON') {
+            addInvalid(sourceItem, 'Only a person item can be finalized as a merged source.');
+            continue;
+          }
+          const sourceProblems = validateImportCandidate(sourceItem, false);
+          if (sourceProblems.length) {
+            sourceProblems.forEach((reason) => addInvalid(sourceItem, reason));
+            continue;
+          }
 
-        return { createdCount, skippedExistingCount, eligibleCount: eligibleItems.length };
-      });
+          const targetKey = sourceItem.resolution.slice('MERGE:'.length);
+          const targets = keyedItems.get(targetKey) ?? [];
+          if (!targetKey || targets.length !== 1 || targets[0].recordType !== 'PERSON' || targets[0].id === sourceItem.id) {
+            addInvalid(sourceItem, 'The canonical merge target is missing or ambiguous in this batch. Re-resolve this source record.');
+            continue;
+          }
 
-      await this.prisma.auditLog.create({
-        data: { userId: actorId, action: 'MIGRATION_IMPORT_COMPLETED', entityType: 'MigrationBatch', entityId: batchId, metadata: result },
+          const target = targets[0];
+          if (target.resolution === 'REJECT' || target.resolution?.startsWith('MERGE:')) {
+            addInvalid(sourceItem, 'The canonical merge target is rejected or merged elsewhere. Re-resolve this source record.');
+            continue;
+          }
+
+          const targetProblems = validateImportCandidate(target);
+          if (targetProblems.length) {
+            targetProblems.forEach((reason) => addInvalid(target, `Canonical merge target: ${reason}`));
+            addInvalid(sourceItem, 'The canonical merge target is invalid and cannot receive merged records. Re-resolve this source record.');
+            continue;
+          }
+
+          if (completedItemIds.has(target.id)) {
+            finalMergeIds.add(sourceItem.id);
+            pendingMergeById.delete(sourceItem.id);
+          } else {
+            pendingMergeById.set(sourceItem.id, { item: sourceItem, reason: 'The canonical merge target has not been imported or verified as already present; this source is not finalized yet.' });
+          }
+        }
+
+        const appendConflictNote = async (item: any, diagnostic: string) => {
+          const priorNotes = item.conflictNotes?.trim();
+          if (priorNotes?.includes(diagnostic)) return;
+          const conflictNotes = [priorNotes, diagnostic].filter(Boolean).join('\n');
+          await tx.migrationReviewItem.update({ where: { id: item.id }, data: { conflictNotes } });
+        };
+
+        for (const { item, reasons } of invalidById.values()) {
+          const diagnostic = `Import blocked: ${reasons.join(' ')}`;
+          await appendConflictNote(item, diagnostic);
+        }
+        for (const { item, reason } of pendingMergeById.values()) {
+          await appendConflictNote(item, `Merge pending: ${reason}`);
+        }
+
+        const rejectedCount = items.filter((item: any) => item.resolution === 'REJECT').length;
+        const mergedCount = finalMergeIds.size;
+        const unresolvedCount = items.length - rejectedCount - mergedCount - completedItemIds.size;
+        const completed = items.length > 0 && unresolvedCount === 0;
+
+        if (completed) {
+          await tx.migrationBatch.update({ where: { id: batchId }, data: { status: 'IMPORTED', completedAt: new Date() } });
+        }
+
+        const skippedCount = skippedExistingCount + rejectedCount + mergedCount;
+        const summary = {
+          createdCount,
+          skippedExistingCount,
+          skippedCount,
+          eligibleCount: eligibleItems.length,
+          rejectedCount,
+          mergedCount,
+          invalidCount: invalidById.size,
+          identityConflictCount: Array.from(invalidById.values()).filter(({ reasons }) => reasons.some((reason) => reason.startsWith('STF code already'))).length,
+          unresolvedCount,
+          completed,
+          batchStatus: completed ? 'IMPORTED' : batch.status,
+          invalidItems: Array.from(invalidById.values()).map(({ item, reasons }) => ({
+            itemId: item.id,
+            recordKey: (item.sourceRef as any)?.recordKey ?? null,
+            reasons,
+          })),
+          pendingItems: Array.from(pendingMergeById.values()).map(({ item, reason }) => ({
+            itemId: item.id,
+            recordKey: (item.sourceRef as any)?.recordKey ?? null,
+            reasons: [reason],
+          })),
+        };
+
+        await tx.auditLog.create({
+          data: { userId: actorId, action: completed ? 'MIGRATION_IMPORT_COMPLETED' : 'MIGRATION_IMPORT_PARTIAL', entityType: 'MigrationBatch', entityId: batchId, metadata: summary },
+        });
+
+        return summary;
       });
 
       return result;
     } catch (err) {
+      const errorCode = typeof err === 'object' && err !== null && 'code' in err
+        && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : undefined;
       await this.prisma.auditLog.create({
-        data: { userId: actorId, action: 'MIGRATION_IMPORT_FAILED', entityType: 'MigrationBatch', entityId: batchId, metadata: { error: err instanceof Error ? err.message : String(err) } },
+        data: {
+          userId: actorId,
+          action: 'MIGRATION_IMPORT_FAILED',
+          entityType: 'MigrationBatch',
+          entityId: batchId,
+          metadata: {
+            errorType: err instanceof Error ? err.name : 'UnknownError',
+            ...(errorCode ? { errorCode } : {}),
+          },
+        },
       });
       throw err;
     }

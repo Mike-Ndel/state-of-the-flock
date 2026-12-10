@@ -8,12 +8,15 @@ import { ResolutionAction } from './dto/resolve-review-item.dto';
  * can never drift apart from what actually gets imported.
  */
 export function isImportEligible(item: { status: MigrationStatus; resolution: string | null }): boolean {
-  if (item.resolution === 'REJECT' || item.resolution === 'MERGE') {
-    return false;
-  }
-  if (item.resolution === 'APPROVE' || item.resolution === 'KEEP_SEPARATE') {
-    return true;
-  }
+  // A MERGE resolution is stored with its canonical target record key
+  // ("MERGE:<recordKey>"). The merged source row must never import as a
+  // second person; the target remains independently subject to its own
+  // classification or review decision.
+  if (item.resolution === 'REJECT' || item.resolution?.startsWith('MERGE:') || item.resolution === 'MERGE') return false;
+  if (item.resolution === 'APPROVE' || item.resolution === 'KEEP_SEPARATE') return true;
+  // Fail closed for unexpected/legacy resolution strings rather than
+  // allowing a nominally ready row through by its status alone.
+  if (item.resolution !== null) return false;
   return item.status === 'MIGRATION_READY' || item.status === 'CONFIRMED';
 }
 

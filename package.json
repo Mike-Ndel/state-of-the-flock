@@ -15,7 +15,15 @@
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
     "prisma:migrate": "npm run prisma:migrate -w @stf/api",
-    "prisma:seed": "npm run prisma:seed -w @stf/api"
+    "prisma:migrate:deploy": "npm run prisma:migrate:deploy -w @stf/api",
+    "prisma:migrate:status": "npm run prisma:migrate:status -w @stf/api",
+    "prisma:seed": "npm run prisma:seed -w @stf/api",
+    "db:backup": "node scripts/db/backup.cjs",
+    "db:backup:verify": "node scripts/db/restore.cjs verify",
+    "db:backup:restore": "node scripts/db/restore.cjs restore",
+    "db:backup:check": "node scripts/db/backup-status.cjs",
+    "db:backup:scheduled": "node scripts/db/backup-scheduled.cjs",
+    "db:backup:test": "node --test scripts/db/*.test.cjs"
   },
   "engines": {
     "node": ">=20"

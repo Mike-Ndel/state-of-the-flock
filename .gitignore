@@ -5,6 +5,8 @@ coverage
 .env
 .env.local
 *.log
+*.dump
+*.dump.enc
 .DS_Store
 Thumbs.db
 apps/api/generated

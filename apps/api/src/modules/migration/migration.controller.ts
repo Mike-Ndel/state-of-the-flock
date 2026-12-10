@@ -35,8 +35,10 @@ export class MigrationController {
     @Query('status') status?: string,
     @Query('recordType') recordType?: string,
     @Query('resolution') resolution?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
   ) {
-    return this.migrationService.listItems(id, { status, recordType, resolution });
+    return this.migrationService.listItems(id, { status, recordType, resolution }, page, pageSize);
   }
 
   @Post(':id/items/:itemId/resolve')

@@ -20,12 +20,15 @@ jest.mock('next/image', () => ({
 
 const loginMock = jest.fn();
 const meMock = jest.fn();
+const logoutMock = jest.fn();
 
 jest.mock('@/lib/api-client', () => ({
   authApi: {
     login: (...args: unknown[]) => loginMock(...args),
     me: (...args: unknown[]) => meMock(...args),
+    logout: (...args: unknown[]) => logoutMock(...args),
   },
+  clearAuthTokens: jest.fn(),
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status: number, message: string) {
@@ -57,11 +60,12 @@ beforeAll(() => {
 describe('Login page — role-based redirect', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    logoutMock.mockResolvedValue({ success: true });
     Object.keys(storeMock).forEach((k) => delete storeMock[k]);
   });
 
   it('redirects SUPER_ADMIN to /admin after login', async () => {
-    loginMock.mockResolvedValue({ accessToken: 'tok', refreshToken: 'rtok', mustChangePassword: false });
+    loginMock.mockResolvedValue({ accessToken: 'tok', csrfToken: 'csrf', mustChangePassword: false });
     meMock.mockResolvedValue({ userId: 'u1', roleName: 'SUPER_ADMIN', email: 'admin@flc.org', phone: null, mustChangePassword: false, governor: null, area: null, bacenta: null });
 
     render(<LoginPage />);
@@ -78,7 +82,7 @@ describe('Login page — role-based redirect', () => {
   });
 
   it('redirects GOVERNOR to /dashboard after login', async () => {
-    loginMock.mockResolvedValue({ accessToken: 'tok', refreshToken: 'rtok', mustChangePassword: false });
+    loginMock.mockResolvedValue({ accessToken: 'tok', csrfToken: 'csrf', mustChangePassword: false });
     meMock.mockResolvedValue({ userId: 'u2', roleName: 'GOVERNOR', email: 'gov@flc.org', phone: null, mustChangePassword: false, governor: { id: 'g1', displayName: 'Gov', area: { name: 'A' }, service: { name: 'S' }, bacentas: [] }, area: null, bacenta: null });
 
     render(<LoginPage />);
@@ -93,7 +97,7 @@ describe('Login page — role-based redirect', () => {
   });
 
   it('redirects OVERSEER to /dashboard after login', async () => {
-    loginMock.mockResolvedValue({ accessToken: 'tok', refreshToken: 'rtok', mustChangePassword: false });
+    loginMock.mockResolvedValue({ accessToken: 'tok', csrfToken: 'csrf', mustChangePassword: false });
     meMock.mockResolvedValue({ userId: 'u3', roleName: 'OVERSEER', email: 'overseer@flc.org', phone: null, mustChangePassword: false, governor: null, area: { id: 'a1', name: 'Area' }, bacenta: null });
 
     render(<LoginPage />);
@@ -108,7 +112,7 @@ describe('Login page — role-based redirect', () => {
   });
 
   it('redirects to /change-password without fetching profile when mustChangePassword', async () => {
-    loginMock.mockResolvedValue({ accessToken: 'tok', refreshToken: 'rtok', mustChangePassword: true });
+    loginMock.mockResolvedValue({ accessToken: 'tok', csrfToken: 'csrf', mustChangePassword: true });
 
     render(<LoginPage />);
 
@@ -124,8 +128,8 @@ describe('Login page — role-based redirect', () => {
     expect(meMock).not.toHaveBeenCalled();
   });
 
-  it('clears tokens and shows error when profile fetch fails after login', async () => {
-    loginMock.mockResolvedValue({ accessToken: 'tok', refreshToken: 'rtok', mustChangePassword: false });
+  it('revokes the browser session without persisting tokens when profile fetch fails after login', async () => {
+    loginMock.mockResolvedValue({ accessToken: 'tok', csrfToken: 'csrf', mustChangePassword: false });
     meMock.mockRejectedValue(new Error('Network error'));
 
     render(<LoginPage />);
@@ -141,6 +145,7 @@ describe('Login page — role-based redirect', () => {
     // Tokens must be cleaned up — no half-authenticated state
     expect(storeMock['stf_access_token']).toBeUndefined();
     expect(storeMock['stf_refresh_token']).toBeUndefined();
+    expect(logoutMock).toHaveBeenCalledWith(undefined);
 
     // Should not have navigated anywhere
     expect(pushMock).not.toHaveBeenCalled();

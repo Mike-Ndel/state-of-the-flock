@@ -1,7 +1,8 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { FollowUpService } from './follow-up.service';
 import { CreateFollowUpDto } from './dto/create-follow-up.dto';
 import { CompleteFollowUpDto } from './dto/complete-follow-up.dto';
+import { UpdateFollowUpDto } from './dto/update-follow-up.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
@@ -32,6 +33,18 @@ export class FollowUpController {
     @Query('bacentaId') bacentaId?: string,
   ) {
     return this.followUpService.findAllForUser(user, { status, personId, dueBefore, dueAfter, areaId, governorId, bacentaId });
+  }
+
+  @Get('assignees')
+  @RequirePermissions('followup:manage:own_unit')
+  listAssignees(@Query('personId') personId: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.followUpService.listAssignees(personId, user);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('followup:manage:own_unit')
+  update(@Param('id') id: string, @Body() dto: UpdateFollowUpDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.followUpService.update(id, dto, user);
   }
 
   @Post(':id/complete')

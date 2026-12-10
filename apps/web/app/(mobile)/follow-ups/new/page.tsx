@@ -6,7 +6,7 @@ import { TopBar } from '@/components/mobile/TopBar';
 import { Button } from '@/components/ui/Button';
 import { Avatar } from '@/components/ui/Avatar';
 import { useAuth } from '@/lib/auth-context';
-import { peopleApi, followUpApi, Person, FollowUp, ApiError } from '@/lib/api-client';
+import { peopleApi, followUpApi, Person, FollowUp, FollowUpAssignee, ApiError } from '@/lib/api-client';
 
 const TYPES: { value: FollowUp['type']; label: string }[] = [
   { value: 'HOME_VISIT', label: 'Home Visit' },
@@ -17,12 +17,16 @@ const TYPES: { value: FollowUp['type']; label: string }[] = [
 ];
 
 export default function NewFollowUpPage() {
-  const { accessToken } = useAuth();
+  const { accessToken, profile } = useAuth();
   const router = useRouter();
 
   const [search, setSearch] = useState('');
   const [people, setPeople] = useState<Person[]>([]);
   const [selectedPerson, setSelectedPerson] = useState<Person | null>(null);
+  const [assignees, setAssignees] = useState<FollowUpAssignee[]>([]);
+  const [assignedToId, setAssignedToId] = useState('');
+  const [loadingAssignees, setLoadingAssignees] = useState(false);
+  const [assigneeError, setAssigneeError] = useState<string | null>(null);
   const [type, setType] = useState<FollowUp['type']>('PHONE_CALL');
   const [dueDate, setDueDate] = useState('');
   const [note, setNote] = useState('');
@@ -37,6 +41,27 @@ export default function NewFollowUpPage() {
     return () => clearTimeout(handle);
   }, [accessToken, search, selectedPerson]);
 
+  useEffect(() => {
+    if (!accessToken || !selectedPerson) {
+      setAssignees([]);
+      setAssignedToId('');
+      return;
+    }
+    let active = true;
+    setLoadingAssignees(true);
+    setAssigneeError(null);
+    followUpApi.listAssignees(accessToken, selectedPerson.id)
+      .then((eligible) => {
+        if (!active) return;
+        setAssignees(eligible);
+        const currentUser = eligible.find((user) => user.id === profile?.userId);
+        setAssignedToId(currentUser?.id ?? eligible[0]?.id ?? '');
+      })
+      .catch((err) => { if (active) setAssigneeError(err instanceof ApiError ? err.message : 'Could not load eligible assignees. New follow-ups will be assigned to you.'); })
+      .finally(() => { if (active) setLoadingAssignees(false); });
+    return () => { active = false; };
+  }, [accessToken, selectedPerson, profile?.userId]);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!accessToken) return;
@@ -47,7 +72,7 @@ export default function NewFollowUpPage() {
     }
     setSubmitting(true);
     try {
-      await followUpApi.create(accessToken, { personId: selectedPerson.id, type, note: note.trim() || undefined, dueDate: dueDate || undefined });
+      await followUpApi.create(accessToken, { personId: selectedPerson.id, type, note: note.trim() || undefined, dueDate: dueDate || undefined, assignedToId: assignedToId || undefined });
       router.push('/follow-ups');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not create this follow-up.');
@@ -88,6 +113,17 @@ export default function NewFollowUpPage() {
             )}
           </div>
 
+          {selectedPerson && (
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="follow-up-assignee" className="text-[13px] font-medium text-text-secondary">Responsible person</label>
+              <select id="follow-up-assignee" value={assignedToId} onChange={(e) => setAssignedToId(e.target.value)} disabled={loadingAssignees || assignees.length === 0} className="min-h-[44px] rounded-sm border border-border bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary">
+                {assignees.map((user) => <option key={user.id} value={user.id}>{user.email ?? user.phone} · {user.role.replace('_', ' ')}</option>)}
+                {assignees.length === 0 && <option value="">{loadingAssignees ? 'Loading eligible people…' : 'Assigned to you'}</option>}
+              </select>
+              {assigneeError && <p className="text-xs text-text-secondary">{assigneeError}</p>}
+            </div>
+          )}
+
           <div className="flex flex-col gap-1.5">
             <label className="text-[13px] font-medium text-text-secondary">Follow-Up Type</label>
             <select value={type} onChange={(e) => setType(e.target.value as FollowUp['type'])} className="min-h-[44px] rounded-sm border border-border px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary">
@@ -101,8 +137,8 @@ export default function NewFollowUpPage() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-[13px] font-medium text-text-secondary">Notes</label>
-            <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Add any notes…" className="rounded-sm border border-border p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary" />
+            <label htmlFor="follow-up-notes" className="text-[13px] font-medium text-text-secondary">Notes</label>
+            <textarea id="follow-up-notes" value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Add any notes…" className="rounded-sm border border-border p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary" />
           </div>
 
           {error && <p className="text-sm text-danger">{error}</p>}

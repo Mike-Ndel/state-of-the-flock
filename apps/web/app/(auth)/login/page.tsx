@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { authApi, ApiError } from '@/lib/api-client';
+import { authApi, ApiError, clearAuthTokens } from '@/lib/api-client';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -20,8 +20,6 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const result = await authApi.login(identifier, password);
-      sessionStorage.setItem('stf_access_token', result.accessToken);
-      sessionStorage.setItem('stf_refresh_token', result.refreshToken);
 
       if (result.mustChangePassword) {
         router.push('/change-password');
@@ -32,8 +30,8 @@ export default function LoginPage() {
         try {
           profile = await authApi.me(result.accessToken);
         } catch {
-          sessionStorage.removeItem('stf_access_token');
-          sessionStorage.removeItem('stf_refresh_token');
+          await authApi.logout(result.refreshToken).catch(() => undefined);
+          clearAuthTokens();
           throw new Error('Unable to load your profile. Please try signing in again.');
         }
         if (profile.roleName === 'SUPER_ADMIN') {

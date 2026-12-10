@@ -12,6 +12,7 @@ import { FollowUpModule } from './modules/follow-up/follow-up.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { MigrationModule } from './modules/migration/migration.module';
+import { HealthModule } from './modules/health/health.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { MigrationModule } from './modules/migration/migration.module';
     DashboardModule,
     AuditModule,
     MigrationModule,
+    HealthModule,
   ],
 })
 export class AppModule {}
