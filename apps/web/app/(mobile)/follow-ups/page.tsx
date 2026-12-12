@@ -96,11 +96,21 @@ export default function FollowUpsPage() {
       const choices = await followUpApi.listAssignees(accessToken, fu.personId);
       setAssignees(choices);
       if (fu.assignedToId && !choices.some((user) => user.id === fu.assignedToId)) {
-        setAssignees((current) => [...current, fu.assignedTo ?? { id: fu.assignedToId!, email: null, phone: null, role: 'Existing assignee' }]);
+        setAssignees((current) => [...current, {
+          id: fu.assignedToId!,
+          email: fu.assignedTo?.email ?? null,
+          phone: fu.assignedTo?.phone ?? null,
+          role: fu.assignedTo?.role.name ?? 'Existing assignee',
+        }]);
       }
     } catch (err) {
       setAssigneeLoadFailed(true);
-      setAssignees(fu.assignedTo ? [fu.assignedTo] : []);
+      setAssignees(fu.assignedTo ? [{
+        id: fu.assignedTo.id,
+        email: fu.assignedTo.email,
+        phone: fu.assignedTo.phone,
+        role: fu.assignedTo.role.name,
+      }] : []);
       setError(err instanceof ApiError ? err.message : 'Could not load eligible assignees. Other follow-up fields can still be updated.');
     } finally {
       setLoadingAssignees(false);
@@ -133,7 +143,13 @@ export default function FollowUpsPage() {
 
   return (
     <>
-      <TopBar title="My Follow-Ups" />
+      <TopBar title={profile?.roleName === 'SUPER_ADMIN' ? 'Follow-Ups' : 'My Follow-Ups'} />
+      {profile?.roleName === 'SUPER_ADMIN' && (
+        <div className="flex items-center justify-between border-b border-border bg-white px-4 py-2 text-sm">
+          <Link href="/admin/first-timers" className="font-medium text-primary hover:underline">Back to First Timers</Link>
+          <Link href="/admin" className="font-medium text-primary hover:underline">Admin dashboard</Link>
+        </div>
+      )}
       <main className="flex flex-col gap-3 p-4 pb-24">
         <div className="flex gap-2">
           {([['TODAY', `Today (${today.length})`], ['OVERDUE', `Overdue (${overdue.length})`], ['ALL', 'All']] as [Tab, string][]).map(([t, label]) => (
@@ -166,7 +182,7 @@ export default function FollowUpsPage() {
             </div>
             {fu.note && <p className="text-sm text-text-secondary">{fu.note}</p>}
             {fu.completionNote && <p className="rounded-sm bg-green-50 p-3 text-sm text-green-900"><span className="font-semibold">Outcome:</span> {fu.completionNote}</p>}
-            <p className="text-xs text-text-secondary">Responsible: {fu.assignedTo ? `${fu.assignedTo.email ?? fu.assignedTo.phone} · ${fu.assignedTo.role.replace('_', ' ')}` : 'Unassigned'}</p>
+            <p className="text-xs text-text-secondary">Responsible: {fu.assignedTo ? `${fu.assignedTo.email ?? fu.assignedTo.phone} · ${fu.assignedTo.role.name.replace('_', ' ')}` : 'Unassigned'}</p>
             {fu.dueDate && <p className="text-xs text-text-secondary">Due {new Date(fu.dueDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</p>}
 
             {canManage && fu.status !== 'DONE' && editingId === fu.id && (

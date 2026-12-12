@@ -4,7 +4,19 @@ import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 
 function makeFakePrisma(overrides: any = {}) {
   const prisma: any = {
-    bacenta: { findUnique: jest.fn().mockResolvedValue({ id: 'bac-A', governorId: 'gov-A', governor: { areaId: 'area-1' } }) },
+    bacenta: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'bac-A',
+        governorId: 'gov-A',
+        isActive: true,
+        governor: {
+          areaId: 'area-1',
+          isActive: true,
+          area: { isActive: true },
+          service: { isActive: true },
+        },
+      }),
+    },
     person: {
       create: jest.fn(async ({ data }: any) => ({ id: 'person-new', ...data })),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -21,7 +33,25 @@ function makeFakePrisma(overrides: any = {}) {
 }
 
 const superAdmin: AuthenticatedUser = { userId: 'admin-1', roleId: 'r-admin', roleName: 'SUPER_ADMIN', permissions: ['person:manage'], scope: { type: 'ALL' } };
-const personSnapshot = { id: 'person-1', stfCode: 'STF-00001', fullName: 'Old Name', phone: '123', isFirstTimer: false, bacentaId: 'bac-A', bacenta: { id: 'bac-A', governorId: 'gov-A', governor: { areaId: 'area-1' } } };
+const personSnapshot = {
+  id: 'person-1',
+  stfCode: 'STF-00001',
+  fullName: 'Old Name',
+  phone: '123',
+  isFirstTimer: false,
+  bacentaId: 'bac-A',
+  bacenta: {
+    id: 'bac-A',
+    governorId: 'gov-A',
+    isActive: true,
+    governor: {
+      areaId: 'area-1',
+      isActive: true,
+      area: { isActive: true },
+      service: { isActive: true },
+    },
+  },
+};
 const editDto: any = { expected: { fullName: 'Old Name', phone: '123', isFirstTimer: false, bacentaId: 'bac-A' }, fullName: 'New Name' };
 
 const governorAtBacentaA: AuthenticatedUser = {
@@ -34,6 +64,77 @@ const governorAtBacentaB: AuthenticatedUser = {
 };
 
 describe('PeopleService', () => {
+  describe('admin directory', () => {
+    it('requires a SUPER_ADMIN and returns validated pagination/filter state', async () => {
+      const person = { id: 'person-1', stfCode: 'STF-00001', fullName: 'First Timer', bacentaId: 'bac-A' };
+      const fakePrisma: any = makeFakePrisma({
+        person: {
+          count: jest.fn().mockResolvedValue(21),
+          findMany: jest.fn().mockResolvedValue([person]),
+        },
+      });
+      const result = await new PeopleService(fakePrisma).findAdminDirectory(superAdmin, {
+        isFirstTimer: true, areaId: 'area-1', governorId: 'gov-A', bacentaId: 'bac-A',
+        sort: 'NAME_ASC', page: 2, pageSize: 10,
+      });
+
+      expect(result).toEqual({ items: [person], total: 21, page: 2, pageSize: 10, totalPages: 3 });
+      expect(fakePrisma.person.count).toHaveBeenCalledWith({ where: { AND: [
+        { isFirstTimer: true },
+        { bacenta: { governor: { areaId: 'area-1' } } },
+        { bacenta: { governorId: 'gov-A' } },
+        { bacentaId: 'bac-A' },
+      ] } });
+      expect(fakePrisma.person.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        skip: 10, take: 10, orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
+      }));
+    });
+
+    it.each([governorAtBacentaA, governorAtBacentaB])('denies non-Super Admins', async (actor) => {
+      const fakePrisma: any = makeFakePrisma({ person: { count: jest.fn(), findMany: jest.fn() } });
+      await expect(new PeopleService(fakePrisma).findAdminDirectory(actor, {})).rejects.toThrow(ForbiddenException);
+      expect(fakePrisma.person.findMany).not.toHaveBeenCalled();
+    });
+
+    it('counts unique First Timers by actual follow-up status within their region and date range', async () => {
+      const fakePrisma: any = makeFakePrisma({
+        person: { count: jest.fn().mockResolvedValueOnce(8).mockResolvedValueOnce(3) },
+        followUp: { findMany: jest.fn().mockResolvedValueOnce([{ personId: 'p1' }, { personId: 'p2' }]).mockResolvedValueOnce([{ personId: 'p3' }]) },
+      });
+      const result = await new PeopleService(fakePrisma).firstTimerSummary(superAdmin, {
+        dateFrom: '2025-01-01', dateTo: '2025-01-31', areaId: 'area-1',
+      });
+
+      expect(result).toEqual({ total: 8, registeredInRange: 3, withOutstandingFollowUps: 2, withCompletedFollowUps: 1 });
+      expect(fakePrisma.followUp.findMany.mock.calls[0][0].where.AND).toContainEqual({ status: { in: ['OPEN', 'OVERDUE'] } });
+      expect(fakePrisma.followUp.findMany.mock.calls[0][0].distinct).toEqual(['personId']);
+      expect(fakePrisma.person.count.mock.calls[1][0].where.AND).toContainEqual({
+        createdAt: { gte: new Date('2025-01-01'), lte: new Date('2025-01-31T23:59:59.999Z') },
+      });
+    });
+
+    it('exports escaped filtered CSV without formula execution prefixes', async () => {
+      const person = {
+        stfCode: 'STF-00001',
+        fullName: '=1+1',
+        phone: null,
+        isFirstTimer: true,
+        bacenta: { name: 'Hope, East', governor: { area: { name: 'Area A' }, service: { name: 'Sunday' }, displayName: 'Governor "One"' } },
+        attendance: [],
+        followUps: [],
+      };
+      const fakePrisma: any = makeFakePrisma({
+        person: { findMany: jest.fn().mockResolvedValueOnce([person]).mockResolvedValueOnce([]) },
+      });
+      const csv = await new PeopleService(fakePrisma).exportAdminDirectory(superAdmin, { isFirstTimer: true });
+
+      expect(csv).toContain('"\'=1+1"');
+      expect(csv).toContain('"Hope, East"');
+      expect(csv).toContain('"Governor ""One"""');
+      expect(fakePrisma.person.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { AND: [{ isFirstTimer: true }] }, take: 500 }));
+    });
+  });
+
   it('allows a Governor to add a person to their own Bacenta', async () => {
     const fakePrisma: any = makeFakePrisma();
     const service = new PeopleService(fakePrisma);
@@ -175,7 +276,12 @@ describe('PeopleService', () => {
     });
 
     it('rejects an assignment outside the actor scope', async () => {
-      const fake = makeUpdatePrisma({ bacenta: { findUnique: jest.fn().mockResolvedValue({ id: 'bac-B', governorId: 'gov-B', governor: { areaId: 'area-2' } }) } });
+      const fake = makeUpdatePrisma({ bacenta: { findUnique: jest.fn().mockResolvedValue({
+        id: 'bac-B',
+        governorId: 'gov-B',
+        isActive: true,
+        governor: { areaId: 'area-2', isActive: true, area: { isActive: true }, service: { isActive: true } },
+      }) } });
       await expect(new PeopleService(fake).update('person-1', { ...editDto, bacentaId: 'bac-B' }, governorAtBacentaA)).rejects.toThrow(ForbiddenException);
       expect(fake.person.updateMany).not.toHaveBeenCalled();
     });

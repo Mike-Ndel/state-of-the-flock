@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateBacentaDto } from './dto/create-bacenta.dto';
+import { UpdateBacentaDto } from './dto/update-bacenta.dto';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 import { bacentaWhereForScope, assertInScope } from '../../common/scope/scope.util';
 
@@ -16,32 +17,192 @@ export class BacentasService {
    * `governorId`, never on `name`.
    */
   async create(dto: CreateBacentaDto, actorId: string) {
-    const governor = await this.prisma.governor.findUnique({ where: { id: dto.governorId } });
-    if (!governor) throw new NotFoundException(`Governor ${dto.governorId} does not exist.`);
-
-    const bacenta = await this.prisma.bacenta.create({ data: { name: dto.name, governorId: dto.governorId } });
-
-    await this.prisma.auditLog.create({
-      data: { userId: actorId, action: 'BACENTA_CREATED', entityType: 'Bacenta', entityId: bacenta.id, metadata: { name: bacenta.name, governorId: dto.governorId } },
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('Bacenta name cannot be empty.');
+    const governor = await this.prisma.governor.findUnique({
+      where: { id: dto.governorId },
+      include: { area: true, service: true },
     });
+    if (!governor) throw new NotFoundException(`Governor ${dto.governorId} does not exist.`);
+    if (!governor.isActive || !governor.area.isActive || !governor.service.isActive) {
+      throw new ConflictException('A Bacenta must be assigned to an active Governor, Area and Service.');
+    }
 
-    return bacenta;
+    return this.prisma.$transaction(async (tx) => {
+      const bacenta = await tx.bacenta.create({ data: { name, governorId: dto.governorId } });
+      await tx.auditLog.create({
+        data: { userId: actorId, action: 'BACENTA_CREATED', entityType: 'Bacenta', entityId: bacenta.id, metadata: { name: bacenta.name, governorId: dto.governorId } },
+      });
+      return bacenta;
+    });
   }
 
   async findAllForUser(user: AuthenticatedUser) {
     const where = bacentaWhereForScope(user.scope);
-    return this.prisma.bacenta.findMany({ where, include: { governor: true }, orderBy: { name: 'asc' } });
+    return this.prisma.bacenta.findMany({
+      where,
+      include: { governor: { include: { area: true, service: true } } },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async findAdminDirectory(actor: AuthenticatedUser) {
+    if (actor.roleName !== 'SUPER_ADMIN' || actor.scope.type !== 'ALL') {
+      throw new ForbiddenException('Only Super Admins can access the Bacentas administration directory.');
+    }
+    return this.prisma.bacenta.findMany({
+      include: {
+        governor: { include: { area: true, service: true } },
+        _count: { select: { people: true, attendanceSessions: true } },
+        users: { where: { isActive: true }, select: { id: true } },
+        attendanceSessions: {
+          orderBy: { sundayDate: 'desc' },
+          take: 1,
+          select: { id: true, sundayDate: true, status: true },
+        },
+      },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
   }
 
   async findOneForUser(id: string, user: AuthenticatedUser) {
     const bacenta = await this.prisma.bacenta.findUnique({
       where: { id },
-      include: { governor: { include: { area: true } }, people: true },
+      include: {
+        governor: { include: { area: true, service: true } },
+        people: { orderBy: { fullName: 'asc' } },
+        attendanceSessions: {
+          orderBy: { sundayDate: 'desc' },
+          take: 10,
+          include: { _count: { select: { records: true } } },
+        },
+        orgEventLinks: { include: { orgEvent: true }, orderBy: { orgEvent: { createdAt: 'desc' } } },
+      },
     });
     if (!bacenta) throw new NotFoundException(`Bacenta ${id} does not exist.`);
 
     assertInScope(user.scope, { bacentaId: bacenta.id, governorId: bacenta.governorId, areaId: bacenta.governor.areaId });
 
     return bacenta;
+  }
+
+  async update(id: string, dto: UpdateBacentaDto, actorId: string) {
+    const name = dto.name?.trim();
+    if (dto.name !== undefined && !name) throw new BadRequestException('Bacenta name cannot be empty.');
+    if (name === undefined && dto.governorId === undefined) {
+      throw new BadRequestException('Provide a Bacenta name or Governor assignment to update.');
+    }
+    const current = await this.prisma.bacenta.findUnique({
+      where: { id },
+      include: { governor: { include: { area: true, service: true } } },
+    });
+    if (!current) throw new NotFoundException(`Bacenta ${id} does not exist.`);
+
+    let targetGovernor = current.governor;
+    if (dto.governorId && dto.governorId !== current.governorId) {
+      const found = await this.prisma.governor.findUnique({
+        where: { id: dto.governorId },
+        include: { area: true, service: true },
+      });
+      if (!found) throw new NotFoundException(`Governor ${dto.governorId} does not exist.`);
+      if (!found.isActive || !found.area.isActive || !found.service.isActive) {
+        throw new ConflictException('A Bacenta must be assigned to an active Governor, Area and Service.');
+      }
+      targetGovernor = found;
+    }
+
+    const nameChanged = name !== undefined && name !== current.name;
+    const governorChanged = targetGovernor.id !== current.governorId;
+    if (!nameChanged && !governorChanged) return current;
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.bacenta.update({
+        where: { id },
+        data: {
+          ...(nameChanged ? { name } : {}),
+          ...(governorChanged ? { governorId: targetGovernor.id } : {}),
+        },
+      });
+
+      const historyEvents = [];
+      if (nameChanged) {
+        historyEvents.push(await tx.orgEvent.create({
+          data: {
+            eventType: 'RENAME',
+            governorId: targetGovernor.id,
+            description: `Bacenta renamed from "${current.name}" to "${name}".`,
+            occurredOn: new Date(),
+            sourceNote: 'Updated by Super Admin; actor recorded in audit log.',
+          },
+        }));
+      }
+      if (governorChanged) {
+        historyEvents.push(await tx.orgEvent.create({
+          data: {
+            eventType: 'GOVERNOR_CHANGE',
+            governorId: targetGovernor.id,
+            description: `Bacenta "${nameChanged ? name : current.name}" reassigned from Governor "${current.governor.displayName}" to "${targetGovernor.displayName}".`,
+            occurredOn: new Date(),
+            sourceNote: 'Updated by Super Admin; actor recorded in audit log.',
+          },
+        }));
+      }
+      for (const event of historyEvents) {
+        await tx.bacentaOrgEvent.create({
+          data: { bacentaId: id, orgEventId: event.id, role: 'AFFECTED' },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          action: 'BACENTA_UPDATED',
+          entityType: 'Bacenta',
+          entityId: id,
+          metadata: {
+            ...(nameChanged ? { previousName: current.name, name } : {}),
+            ...(governorChanged ? { previousGovernorId: current.governorId, governorId: targetGovernor.id } : {}),
+          },
+        },
+      });
+      return updated;
+    });
+  }
+
+  async deactivate(id: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM bacentas WHERE id = ${id} FOR UPDATE`;
+      const bacenta = await tx.bacenta.findUnique({
+        where: { id },
+        include: {
+          governor: true,
+          people: { select: { id: true } },
+          users: { where: { isActive: true }, select: { id: true } },
+        },
+      });
+      if (!bacenta) throw new NotFoundException(`Bacenta ${id} does not exist.`);
+      if (!bacenta.isActive) return bacenta;
+      if (bacenta.people.length || bacenta.users.length) {
+        throw new ConflictException('Reassign the Bacenta members and deactivate its active Leader accounts before closing it.');
+      }
+
+      const updated = await tx.bacenta.update({ where: { id }, data: { isActive: false } });
+      const event = await tx.orgEvent.create({
+        data: {
+          eventType: 'CLOSED',
+          governorId: bacenta.governorId,
+          description: `Bacenta "${bacenta.name}" was closed.`,
+          occurredOn: new Date(),
+          sourceNote: 'Closed by Super Admin; actor recorded in audit log.',
+        },
+      });
+      await tx.bacentaOrgEvent.create({
+        data: { bacentaId: id, orgEventId: event.id, role: 'AFFECTED' },
+      });
+      await tx.auditLog.create({
+        data: { userId: actorId, action: 'BACENTA_DEACTIVATED', entityType: 'Bacenta', entityId: id, metadata: { name: bacenta.name } },
+      });
+      return updated;
+    });
   }
 }

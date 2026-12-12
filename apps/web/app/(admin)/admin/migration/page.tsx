@@ -43,6 +43,7 @@ export default function MigrationPage() {
   const [notice, setNotice] = useState('');
   const [importResult, setImportResult] = useState<MigrationImportResult | null>(null);
   const [notes, setNotes] = useState('');
+  const [mergeTargetKey, setMergeTargetKey] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [resolutionFilter, setResolutionFilter] = useState('');
@@ -142,12 +143,21 @@ export default function MigrationPage() {
     finally { setWorking(false); }
   }
 
-  async function resolveItem(resolution: 'APPROVE' | 'REJECT' | 'KEEP_SEPARATE') {
+  async function resolveItem(resolution: 'APPROVE' | 'REJECT' | 'KEEP_SEPARATE' | 'MERGE') {
     if (!accessToken || !batch || !selectedItem) return;
+    if (resolution === 'MERGE' && !mergeTargetKey.trim()) {
+      setError('Select one canonical person record as the merge target.');
+      return;
+    }
     setWorking(true); setError(''); setNotice('');
     try {
-      await migrationApi.resolveItem(accessToken, batch.id, selectedItem.id, { resolution, notes: notes.trim() || undefined });
-      setNotes(''); setImportResult(null); setNotice(`Review saved: ${statusLabel(resolution)}.`);
+      const mergeTarget = mergeTargetKey.trim();
+      await migrationApi.resolveItem(accessToken, batch.id, selectedItem.id, {
+        resolution,
+        ...(resolution === 'MERGE' ? { mergeIntoRecordKey: mergeTarget } : {}),
+        notes: notes.trim() || undefined,
+      });
+      setNotes(''); setMergeTargetKey(''); setImportResult(null); setNotice(`Review saved: ${resolution === 'MERGE' ? `Merge into ${mergeTarget}` : statusLabel(resolution)}.`);
       await refreshBatch(batch.id); await refreshBatches(batch.id);
     } catch (e) { setError(e instanceof ApiError && e.status === 403 ? 'Your account does not have permission to resolve migration items.' : e instanceof Error ? e.message : 'Could not save the review.'); }
     finally { setWorking(false); }
@@ -222,7 +232,28 @@ export default function MigrationPage() {
             {selectedItem ? <div className="min-w-0 rounded-lg border border-border p-3 sm:p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Record inspection</h3><Badge value={selectedItem.status} /></div><dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 text-xs sm:grid-cols-2">{Object.entries(candidate).filter(([key]) => !['source','issues','duplicateSignals','statusReasons'].includes(key)).map(([key, value]) => <div key={key} className="min-w-0"><dt className="font-semibold text-text-secondary">{key}</dt><dd className="mt-0.5 break-words text-text-primary">{field(value)}</dd></div>)}<div><dt className="font-semibold text-text-secondary">Source worksheet</dt><dd className="mt-0.5">{field(source.worksheet)}</dd></div><div><dt className="font-semibold text-text-secondary">Source row</dt><dd className="mt-0.5">{field(source.rowNumber)}</dd></div></dl>
               {reasons.length > 0 && <IssueList title="Classification reasons" rows={reasons} />}{validationIssues.length > 0 && <IssueList title="Validation errors" rows={validationIssues.map((i) => `${field(i.code)}: ${field(i.detail)}`)} />}{duplicateSignals.length > 0 && <IssueList title="Duplicate warnings" rows={duplicateSignals.map((i) => `${field(i.type)} (${field(i.confidence)}): ${field(i.detail)}${Array.isArray(i.withRecordKeys) ? ` · ${i.withRecordKeys.join(', ')}` : ''}`)} />}
               {selectedItem.conflictNotes && <p className="mt-3 rounded-md bg-amber-50 p-2 text-xs text-amber-900">Review notes: {selectedItem.conflictNotes}</p>}
-              {selectedItem.recordType === 'PERSON' && !isImported && <div className="mt-4 border-t border-border pt-3"><label className="text-xs font-semibold text-text-secondary" htmlFor="review-notes">Review notes</label><textarea id="review-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="mt-1 w-full rounded-md border border-border p-2 text-sm" placeholder="Optional context for this decision" /><div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={working} onClick={() => void resolveItem('APPROVE')} className="rounded-md bg-primary px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Approve record</button><button type="button" disabled={working} onClick={() => void resolveItem('KEEP_SEPARATE')} className="rounded-md border border-border px-3 py-2 text-xs font-semibold text-text-primary disabled:opacity-50">Keep separate</button><button type="button" disabled={working} onClick={() => void resolveItem('REJECT')} className="rounded-md border border-red-200 px-3 py-2 text-xs font-semibold text-danger disabled:opacity-50">Reject record</button></div><p className="mt-2 text-[11px] text-text-secondary">Resolution actions are recorded in the audit log. Merge is unavailable until backend import eligibility handles merge resolutions consistently.</p></div>}
+              {selectedItem.recordType === 'PERSON' && !isImported && <div className="mt-4 border-t border-border pt-3">
+                <label className="text-xs font-semibold text-text-secondary" htmlFor="review-notes">Review notes</label>
+                <textarea id="review-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="mt-1 w-full rounded-md border border-border p-2 text-sm" placeholder="Optional context for this decision" />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" disabled={working} onClick={() => void resolveItem('APPROVE')} className="rounded-md bg-primary px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Approve record</button>
+                  <button type="button" disabled={working} onClick={() => void resolveItem('KEEP_SEPARATE')} className="rounded-md border border-border px-3 py-2 text-xs font-semibold text-text-primary disabled:opacity-50">Keep separate</button>
+                  <button type="button" disabled={working} onClick={() => void resolveItem('REJECT')} className="rounded-md border border-red-200 px-3 py-2 text-xs font-semibold text-danger disabled:opacity-50">Reject record</button>
+                </div>
+                <div className="mt-3 rounded-md border border-border p-3">
+                  <label className="text-xs font-semibold text-text-secondary" htmlFor="merge-target">Canonical merge target</label>
+                  <select id="merge-target" value={mergeTargetKey} onChange={(event) => setMergeTargetKey(event.target.value)} className="mt-1 w-full rounded-md border border-border px-2 py-2 text-sm">
+                    <option value="">Select another person record</option>
+                    {items.filter((item) => item.recordType === 'PERSON' && item.id !== selectedItem.id).map((item) => {
+                      const recordKey = (item.sourceRef as Record<string, unknown>)?.recordKey;
+                      if (typeof recordKey !== 'string') return null;
+                      return <option key={item.id} value={recordKey}>{recordKey} · {field(item.candidateData.fullNameNormalized)}</option>;
+                    })}
+                  </select>
+                  <button type="button" disabled={working || !mergeTargetKey} onClick={() => void resolveItem('MERGE')} className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 disabled:opacity-50">Merge into selected record</button>
+                </div>
+                <p className="mt-2 text-[11px] text-text-secondary">Resolution actions are recorded in the audit log. Merge retains the canonical target and does not import the selected source as a separate person.</p>
+              </div>}
               {selectedItem.recordType === 'BACENTA_PAIR' && <div className="mt-3 rounded-md bg-bg-subtle p-3 text-xs text-text-secondary">Bacenta pair candidates are visible here. The backend resolver stores person review actions; it does not expose a bacenta-pair-specific resolution contract.</div>}
             </div> : <div className="py-8 text-center text-sm text-text-secondary">Choose an item to inspect.</div>}</div>}
           <nav aria-label="Migration items pagination" className="mt-4 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between"><p className="text-xs text-text-secondary">Page {itemTotal === 0 ? 0 : page} of {totalPages} · {itemTotal} matching records</p><div className="flex items-center justify-between gap-2 sm:justify-end"><button type="button" aria-label="Previous page" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={loading || page <= 1 || totalPages === 0} className="min-h-10 rounded-md border border-border px-3 text-sm font-medium text-text-primary hover:bg-bg-subtle disabled:cursor-not-allowed disabled:opacity-50">Previous</button><span aria-current="page" className="min-w-20 text-center text-sm font-semibold">{itemTotal === 0 ? '0 / 0' : `${page} / ${totalPages}`}</span><button type="button" aria-label="Next page" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={loading || totalPages === 0 || page >= totalPages} className="min-h-10 rounded-md border border-border px-3 text-sm font-medium text-text-primary hover:bg-bg-subtle disabled:cursor-not-allowed disabled:opacity-50">Next</button></div></nav>

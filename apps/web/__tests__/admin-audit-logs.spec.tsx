@@ -98,7 +98,13 @@ function renderPage() {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockList.mockResolvedValue(SAMPLE_LOGS);
+  mockList.mockResolvedValue({
+    items: SAMPLE_LOGS,
+    total: SAMPLE_LOGS.length,
+    page: 1,
+    pageSize: 100,
+    totalPages: 1,
+  });
   mockFilterOptions.mockResolvedValue(FILTER_OPTIONS);
 });
 
@@ -138,7 +144,13 @@ describe('Audit Logs page', () => {
       expect(screen.getByText('Try again')).toBeInTheDocument();
     });
 
-    mockList.mockResolvedValueOnce(SAMPLE_LOGS);
+    mockList.mockResolvedValueOnce({
+      items: SAMPLE_LOGS,
+      total: SAMPLE_LOGS.length,
+      page: 1,
+      pageSize: 100,
+      totalPages: 1,
+    });
     await userEvent.click(screen.getByText('Try again'));
 
     await waitForLoaded();
@@ -146,7 +158,7 @@ describe('Audit Logs page', () => {
   });
 
   it('shows empty state when no logs exist', async () => {
-    mockList.mockResolvedValue([]);
+    mockList.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 100, totalPages: 0 });
     renderPage();
     await waitForLoaded();
     expect(screen.getByText('No audit logs yet')).toBeInTheDocument();
@@ -208,9 +220,16 @@ describe('Audit Logs page', () => {
   });
 
   it('shows no-results state when filters match nothing', async () => {
+    const pageResult = (items: typeof SAMPLE_LOGS) => ({
+      items,
+      total: items.length,
+      page: 1,
+      pageSize: 100,
+      totalPages: items.length ? 1 : 0,
+    });
     mockList
-      .mockResolvedValueOnce(SAMPLE_LOGS)  // initial load
-      .mockResolvedValueOnce([]);           // after filter
+      .mockResolvedValueOnce(pageResult(SAMPLE_LOGS))
+      .mockResolvedValueOnce(pageResult([]));
 
     const user = userEvent.setup();
     renderPage();

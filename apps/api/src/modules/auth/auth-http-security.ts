@@ -71,11 +71,15 @@ export function setCsrfCookie(response: Response, csrfToken: string): void {
 }
 
 export function setAuthCookies(response: Response, refreshToken: string, csrfToken: string): void {
+  setRefreshCookie(response, refreshToken);
+  setCsrfCookie(response, csrfToken);
+}
+
+export function setRefreshCookie(response: Response, refreshToken: string): void {
   response.cookie(REFRESH_COOKIE, refreshToken, {
     ...cookieOptions(true),
     maxAge: REFRESH_COOKIE_MAX_AGE,
   });
-  setCsrfCookie(response, csrfToken);
 }
 
 export function clearAuthCookies(response: Response): void {

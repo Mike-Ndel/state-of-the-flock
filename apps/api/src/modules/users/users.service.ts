@@ -1,9 +1,12 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { PaginatedResult } from '../../common/types/paginated-result.type';
 import { CreateUserDto } from './dto/create-user.dto';
 import { ListUsersQueryDto } from './dto/list-users-query.dto';
+import { AdminLeadershipDirectoryQueryDto } from './dto/admin-leadership-directory-query.dto';
 import { AuthenticatedUser, OrgScope } from '../../common/types/authenticated-user.type';
 
 function generateTemporaryPassword(): string {
@@ -28,6 +31,44 @@ const SAFE_USER_SELECT = {
   area: { select: { id: true, name: true } },
   bacenta: { select: { id: true, name: true, governorId: true } },
 } as const;
+
+const LEADERSHIP_USER_SELECT = {
+  id: true,
+  email: true,
+  phone: true,
+  isActive: true,
+  mustChangePassword: true,
+  createdAt: true,
+  createdById: true,
+  role: { select: { id: true, name: true } },
+  area: { select: { id: true, name: true } },
+  governor: {
+    select: {
+      id: true,
+      displayName: true,
+      areaId: true,
+      area: { select: { id: true, name: true } },
+      service: { select: { id: true, name: true } },
+    },
+  },
+  bacenta: {
+    select: {
+      id: true,
+      name: true,
+      governorId: true,
+      governor: {
+        select: {
+          id: true,
+          displayName: true,
+          area: { select: { id: true, name: true } },
+          service: { select: { id: true, name: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.UserSelect;
+
+type LeadershipUser = Prisma.UserGetPayload<{ select: typeof LEADERSHIP_USER_SELECT }>;
 
 @Injectable()
 export class UsersService {
@@ -77,6 +118,78 @@ export class UsersService {
       orderBy: { createdAt: 'desc' },
       take: 200,
     });
+  }
+
+  async listLeadershipDirectory(
+    actor: AuthenticatedUser,
+    query: AdminLeadershipDirectoryQueryDto,
+  ): Promise<PaginatedResult<LeadershipUser>> {
+    if (actor.roleName !== 'SUPER_ADMIN' || actor.scope.type !== 'ALL') {
+      throw new ForbiddenException('Only Super Admins can access the leadership directory.');
+    }
+
+    const conditions: Prisma.UserWhereInput[] = [
+      { role: { name: { in: ['OVERSEER', 'GOVERNOR', 'LEADER'] } } },
+    ];
+    if (query.roleName) conditions.push({ role: { name: query.roleName } });
+    if (query.isActive !== undefined) conditions.push({ isActive: query.isActive });
+    if (query.search?.trim()) {
+      const search = query.search.trim();
+      conditions.push({
+        OR: [
+          { email: { contains: search, mode: 'insensitive' } },
+          { phone: { contains: search } },
+          { governor: { is: { displayName: { contains: search, mode: 'insensitive' } } } },
+          { area: { is: { name: { contains: search, mode: 'insensitive' } } } },
+          { bacenta: { is: { name: { contains: search, mode: 'insensitive' } } } },
+        ],
+      });
+    }
+    if (query.areaId) {
+      conditions.push({
+        OR: [
+          { areaId: query.areaId },
+          { governor: { is: { areaId: query.areaId } } },
+          { bacenta: { is: { governor: { is: { areaId: query.areaId } } } } },
+        ],
+      });
+    }
+    if (query.serviceId) {
+      conditions.push({
+        OR: [
+          { governor: { is: { serviceId: query.serviceId } } },
+          { bacenta: { is: { governor: { is: { serviceId: query.serviceId } } } } },
+        ],
+      });
+    }
+    if (query.bacentaId) {
+      conditions.push({
+        OR: [
+          { bacentaId: query.bacentaId },
+          { governor: { is: { bacentas: { some: { id: query.bacentaId } } } } },
+          { area: { is: { governors: { some: { bacentas: { some: { id: query.bacentaId } } } } } } },
+        ],
+      });
+    }
+
+    const where: Prisma.UserWhereInput = { AND: conditions };
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const orderBy: Prisma.UserOrderByWithRelationInput = query.sort === 'OLDEST'
+      ? { createdAt: 'asc' }
+      : { createdAt: 'desc' };
+    const [total, items] = await Promise.all([
+      this.prisma.user.count({ where }),
+      this.prisma.user.findMany({
+        where,
+        select: LEADERSHIP_USER_SELECT,
+        orderBy: [orderBy, { id: 'asc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+    ]);
+
+    return { items, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
 
   /**
@@ -196,12 +309,32 @@ export class UsersService {
   }
 
   private async assertExists(model: 'governor' | 'area' | 'bacenta', id: string) {
-    const record =
-      model === 'governor'
-        ? await this.prisma.governor.findUnique({ where: { id } })
-        : model === 'area'
-          ? await this.prisma.area.findUnique({ where: { id } })
-          : await this.prisma.bacenta.findUnique({ where: { id } });
-    if (!record) throw new NotFoundException(`${model} ${id} does not exist.`);
+    if (model === 'area') {
+      const area = await this.prisma.area.findUnique({ where: { id } });
+      if (!area) throw new NotFoundException(`area ${id} does not exist.`);
+      if (!area.isActive) throw new ConflictException('Cannot assign a user to an inactive area.');
+      return;
+    }
+
+    if (model === 'governor') {
+      const governor = await this.prisma.governor.findUnique({
+        where: { id },
+        include: { area: true, service: true },
+      });
+      if (!governor) throw new NotFoundException(`governor ${id} does not exist.`);
+      if (!governor.isActive || !governor.area.isActive || !governor.service.isActive) {
+        throw new ConflictException('Cannot assign a user to an inactive governor, Area or Service.');
+      }
+      return;
+    }
+
+    const bacenta = await this.prisma.bacenta.findUnique({
+      where: { id },
+      include: { governor: { include: { area: true, service: true } } },
+    });
+    if (!bacenta) throw new NotFoundException(`bacenta ${id} does not exist.`);
+    if (!bacenta.isActive || !bacenta.governor.isActive || !bacenta.governor.area.isActive || !bacenta.governor.service.isActive) {
+      throw new ConflictException('Cannot assign a user to an inactive Bacenta, Governor, Area or Service.');
+    }
   }
 }

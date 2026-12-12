@@ -93,7 +93,7 @@ async function refreshAccessToken(): Promise<string> {
   }
 }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+async function requestResponse(path: string, options: RequestOptions = {}): Promise<Response> {
   const res = await rawRequest(path, options);
 
   if (res.status === 401 && options.accessToken && !options.skipRefresh && path !== '/auth/refresh') {
@@ -108,10 +108,23 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       clearAuthTokens();
       emitSessionExpired();
     }
-    return parseResponse<T>(retry);
+    return retry;
   }
 
-  return parseResponse<T>(res);
+  return res;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return parseResponse<T>(await requestResponse(path, options));
+}
+
+async function requestText(path: string, options: RequestOptions = {}): Promise<string> {
+  const res = await requestResponse(path, options);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ message: res.statusText }));
+    throw new ApiError(res.status, body.message ?? 'Request failed.');
+  }
+  return res.text();
 }
 
 async function parseResponse<T>(res: Response): Promise<T> {
@@ -196,8 +209,54 @@ export interface DashboardSummary {
   submittedSessionIds: string[];
 }
 
+export interface AdminDashboardSummary {
+  reportingTimeZone: 'Africa/Douala';
+  period: { weekStart: string; weekEnd: string };
+  kpis: {
+    totalMembers: number;
+    totalMembersNote: string;
+    attendancePresentRecords: number;
+    attendanceMarkedRecords: number;
+    firstTimersRegistered: number;
+    firstTimersNote: string;
+    explicitlyAbsentRecords: number;
+    growthPercentage: null;
+    growthUnavailableReason: string;
+    pendingReports: number;
+    sessionCounts: { OPEN: number; SUBMITTED: number; REVIEWED: number; LOCKED: number };
+    pendingReportsNote: string;
+  };
+  attendanceTrend: {
+    granularity: 'weekly' | 'monthly';
+    points: { periodStart: string; presentCount: number; absentCount: number }[];
+    expectedSeriesAvailable: false;
+    expectedSeriesUnavailableReason: string;
+  };
+  areaDistribution: { name: string; presentCount: number; sharePercent: number }[];
+  serviceDistribution: { name: string; presentCount: number }[];
+  monthlyRegistrations: { month: string; count: number }[];
+  memberClassification: { available: false; reason: string };
+  bacentaSubmissions: {
+    id: string;
+    sundayDate: string;
+    status: 'OPEN' | 'SUBMITTED' | 'REVIEWED' | 'LOCKED';
+    markedCount: number;
+    bacentaName: string;
+    governorName: string;
+    areaName: string;
+    serviceName: string;
+  }[];
+  submissionNote: string;
+  recentActivity: { action: string; description: string; entityId: string; createdAt: string; actor: string }[];
+  followUps: { needFollowUp: number; overdueVisits: number; upcomingCounselling: number; callRemindersToday: number };
+}
+
 export const dashboardApi = {
   getSummary: (accessToken: string) => request<DashboardSummary>('/dashboard/summary', { accessToken }),
+  getAdminSummary: (accessToken: string, filters: { weekStart: string; trend: 'weekly' | 'monthly' }) => {
+    const params = new URLSearchParams({ weekStart: filters.weekStart, trend: filters.trend });
+    return request<AdminDashboardSummary>(`/dashboard/admin-summary?${params}`, { accessToken });
+  },
 };
 
 export interface Person {
@@ -207,7 +266,54 @@ export interface Person {
   phone: string | null;
   isFirstTimer: boolean;
   bacentaId: string;
-  bacenta?: { id: string; name: string; governor: { id: string; displayName: string } };
+  createdAt?: string;
+  bacenta?: {
+    id: string;
+    name: string;
+    governor: {
+      id: string;
+      displayName: string;
+      area?: { id: string; name: string };
+      service?: { id: string; name: string };
+    };
+  };
+  attendance?: { present: boolean; recordedAt: string; session: { sundayDate: string } }[];
+  followUps?: {
+    id: string;
+    type: FollowUp['type'];
+    status: FollowUp['status'];
+    dueDate: string | null;
+    completedAt: string | null;
+    createdAt: string;
+  }[];
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface AdminPeopleDirectoryFilters {
+  search?: string;
+  isFirstTimer?: boolean;
+  areaId?: string;
+  governorId?: string;
+  bacentaId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  sort?: 'NEWEST' | 'OLDEST' | 'NAME_ASC' | 'NAME_DESC';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface FirstTimerSummary {
+  total: number;
+  registeredInRange: number;
+  withOutstandingFollowUps: number;
+  withCompletedFollowUps: number;
 }
 
 export const peopleApi = {
@@ -218,6 +324,27 @@ export const peopleApi = {
     if (isFirstTimer !== undefined) params.set('isFirstTimer', String(isFirstTimer));
     const qs = params.toString();
     return request<Person[]>(`/people${qs ? `?${qs}` : ''}`, { accessToken });
+  },
+  adminDirectory: (accessToken: string, filters: AdminPeopleDirectoryFilters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    });
+    const qs = params.toString();
+    return request<PaginatedResponse<Person>>(`/people/admin-directory${qs ? `?${qs}` : ''}`, { accessToken });
+  },
+  firstTimerSummary: (accessToken: string, filters: Pick<AdminPeopleDirectoryFilters, 'dateFrom' | 'dateTo' | 'areaId' | 'governorId' | 'bacentaId'>) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => { if (value) params.set(key, value); });
+    return request<FirstTimerSummary>(`/people/admin-directory/first-timers-summary?${params}`, { accessToken });
+  },
+  exportDirectory: (accessToken: string, filters: AdminPeopleDirectoryFilters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    });
+    const qs = params.toString();
+    return requestText(`/people/admin-directory/export${qs ? `?${qs}` : ''}`, { accessToken });
   },
   get: (accessToken: string, id: string) => request<Person>(`/people/${id}`, { accessToken }),
   create: (accessToken: string, dto: { fullName: string; phone?: string; isFirstTimer?: boolean; bacentaId: string }) =>
@@ -233,14 +360,54 @@ export interface AttendanceSession {
   bacentaId: string;
   sundayDate: string;
   status: 'OPEN' | 'SUBMITTED' | 'REVIEWED' | 'LOCKED';
+  submittedById?: string | null;
+  submittedBy?: { id: string; email: string | null; phone: string | null } | null;
   submittedAt: string | null;
+  reviewedById?: string | null;
+  reviewedBy?: { id: string; email: string | null; phone: string | null } | null;
   reviewedAt: string | null;
   reviewNotes: string | null;
-  bacenta?: { id: string; name: string; governor: { id: string; displayName: string; areaId: string; area?: { name: string } } };
+  bacenta?: {
+    id: string;
+    name: string;
+    governor: {
+      id: string;
+      displayName: string;
+      areaId: string;
+      isActive?: boolean;
+      area?: { id?: string; name: string; isActive?: boolean };
+      service?: { id: string; name: string; isActive?: boolean };
+    };
+  };
   records?: { id: string; personId: string; present: boolean; person: Person }[];
   presentCount?: number;
   absentCount?: number;
   totalMarked?: number;
+}
+
+export interface AdminAttendanceDirectoryFilters {
+  search?: string;
+  status?: AttendanceSession['status'];
+  areaId?: string;
+  serviceId?: string;
+  governorId?: string;
+  bacentaId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  sort?: 'NEWEST' | 'OLDEST';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface AdminAttendanceSummary {
+  totalSessions: number;
+  openSessions: number;
+  awaitingReview: number;
+  reviewedSessions: number;
+  presentCount: number;
+  absentCount: number;
+  totalMarked: number;
+  attendanceRate: number;
 }
 
 export const attendanceApi = {
@@ -254,6 +421,22 @@ export const attendanceApi = {
     Object.entries(filters).forEach(([k, v]) => { if (v) params.set(k, v); });
     const qs = params.toString();
     return request<AttendanceSession[]>(`/attendance-sessions${qs ? `?${qs}` : ''}`, { accessToken });
+  },
+  adminDirectory: (accessToken: string, filters: AdminAttendanceDirectoryFilters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    });
+    const qs = params.toString();
+    return request<PaginatedResponse<AttendanceSession>>(`/attendance-sessions/admin-directory${qs ? `?${qs}` : ''}`, { accessToken });
+  },
+  adminSummary: (accessToken: string, filters: Omit<AdminAttendanceDirectoryFilters, 'sort' | 'page' | 'pageSize'> = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    });
+    const qs = params.toString();
+    return request<AdminAttendanceSummary>(`/attendance-sessions/admin-directory/summary${qs ? `?${qs}` : ''}`, { accessToken });
   },
   get: (accessToken: string, id: string) => request<AttendanceSession>(`/attendance-sessions/${id}`, { accessToken }),
   recordMarks: (accessToken: string, sessionId: string, marks: { personId: string; present: boolean }[]) =>
@@ -271,7 +454,7 @@ export interface FollowUp {
   note: string | null;
   completionNote: string | null;
   assignedToId: string | null;
-  assignedTo: FollowUpAssignee | null;
+  assignedTo: FollowUpRecordAssignee | null;
   dueDate: string | null;
   completedAt: string | null;
   status: 'OPEN' | 'DONE' | 'OVERDUE';
@@ -283,6 +466,10 @@ export interface FollowUpAssignee {
   email: string | null;
   phone: string | null;
   role: string;
+}
+
+export interface FollowUpRecordAssignee extends Omit<FollowUpAssignee, 'role'> {
+  role: { name: string };
 }
 
 export const followUpApi = {
@@ -311,8 +498,9 @@ export interface Governor {
   displayName: string;
   areaId: string;
   serviceId: string;
-  area?: { id: string; name: string };
-  service?: { id: string; name: string };
+  isActive?: boolean;
+  area?: { id: string; name: string; isActive?: boolean };
+  service?: { id: string; name: string; isActive?: boolean };
 }
 
 export const governorsApi = {
@@ -326,30 +514,83 @@ export interface Bacenta {
   id: string;
   name: string;
   governorId: string;
-  governor?: { id: string; displayName: string };
+  isActive?: boolean;
+  _count?: { people: number; attendanceSessions: number };
+  users?: { id: string }[];
+  attendanceSessions?: {
+    id: string;
+    sundayDate: string;
+    status: AttendanceSession['status'];
+    _count?: { records: number };
+  }[];
+  people?: Person[];
+  orgEventLinks?: { role: string; orgEvent: { id: string; eventType: string; description: string; occurredOn: string | null; createdAt: string } }[];
+  governor?: {
+    id: string;
+    displayName: string;
+    isActive?: boolean;
+    area?: { id: string; name: string; isActive?: boolean };
+    service?: { id: string; name: string; isActive?: boolean };
+  };
 }
 
 export const bacentasApi = {
   list: (accessToken: string) => request<Bacenta[]>('/bacentas', { accessToken }),
+  adminDirectory: (accessToken: string) => request<Bacenta[]>('/bacentas/admin-directory', { accessToken }),
   get: (accessToken: string, id: string) => request<Bacenta>(`/bacentas/${id}`, { accessToken }),
   create: (accessToken: string, dto: { name: string; governorId: string }) =>
     request<Bacenta>('/bacentas', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
+  update: (accessToken: string, id: string, dto: { name?: string; governorId?: string }) =>
+    request<Bacenta>(`/bacentas/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
+  deactivate: (accessToken: string, id: string) =>
+    request<Bacenta>(`/bacentas/${id}/deactivate`, { method: 'POST', accessToken }),
 };
 
 export interface Area {
   id: string;
   name: string;
+  isActive?: boolean;
+  governors?: {
+    id: string;
+    displayName: string;
+    isActive: boolean;
+    bacentas: (Bacenta & { _count?: { people: number; attendanceSessions: number } })[];
+  }[];
+  users?: { id: string; email: string | null; phone: string | null }[];
 }
 
 export const areasApi = {
   list: (accessToken: string) => request<Area[]>('/areas', { accessToken }),
+  adminDirectory: (accessToken: string) => request<Area[]>('/areas/admin-directory', { accessToken }),
   create: (accessToken: string, dto: { name: string }) => request<Area>('/areas', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
+  update: (accessToken: string, id: string, dto: { name: string }) =>
+    request<Area>(`/areas/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
+  deactivate: (accessToken: string, id: string) =>
+    request<Area>(`/areas/${id}/deactivate`, { method: 'POST', accessToken }),
 };
 
+export interface ChurchService {
+  id: string;
+  name: string;
+  isActive?: boolean;
+  governors?: {
+    id: string;
+    displayName: string;
+    isActive: boolean;
+    area: { id: string; name: string };
+    bacentas: (Bacenta & { _count?: { people: number; attendanceSessions: number } })[];
+  }[];
+}
+
 export const servicesApi = {
-  list: (accessToken: string) => request<{ id: string; name: string }[]>('/services', { accessToken }),
+  list: (accessToken: string) => request<ChurchService[]>('/services', { accessToken }),
+  adminDirectory: (accessToken: string) => request<ChurchService[]>('/services/admin-directory', { accessToken }),
   create: (accessToken: string, dto: { name: string }) =>
-    request<{ id: string; name: string }>('/services', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
+    request<ChurchService>('/services', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
+  update: (accessToken: string, id: string, dto: { name: string }) =>
+    request<ChurchService>(`/services/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
+  deactivate: (accessToken: string, id: string) =>
+    request<ChurchService>(`/services/${id}/deactivate`, { method: 'POST', accessToken }),
 };
 
 export interface AuditLogEntry {
@@ -363,12 +604,20 @@ export interface AuditLogEntry {
   user: { id: string; email: string | null; phone: string | null } | null;
 }
 
+export interface AuditLogPage {
+  items: AuditLogEntry[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
 export const auditApi = {
-  list: (accessToken: string, filters: { action?: string; entityType?: string; userId?: string; dateFrom?: string; dateTo?: string } = {}) => {
+  list: (accessToken: string, filters: { action?: string; entityType?: string; userId?: string; dateFrom?: string; dateTo?: string; page?: number; pageSize?: number } = {}) => {
     const params = new URLSearchParams();
-    Object.entries(filters).forEach(([k, v]) => { if (v) params.set(k, v); });
+    Object.entries(filters).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') params.set(k, String(v)); });
     const qs = params.toString();
-    return request<AuditLogEntry[]>(`/audit-logs${qs ? `?${qs}` : ''}`, { accessToken });
+    return request<AuditLogPage>(`/audit-logs${qs ? `?${qs}` : ''}`, { accessToken });
   },
   filterOptions: (accessToken: string) => request<{ actions: string[]; entityTypes: string[] }>('/audit-logs/filter-options', { accessToken }),
 };
@@ -476,6 +725,48 @@ export interface ListUsersFilters {
   isActive?: boolean;
 }
 
+export interface LeadershipDirectoryFilters {
+  search?: string;
+  roleName?: 'OVERSEER' | 'GOVERNOR' | 'LEADER';
+  isActive?: boolean;
+  areaId?: string;
+  serviceId?: string;
+  bacentaId?: string;
+  sort?: 'NEWEST' | 'OLDEST';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface LeadershipUserRecord {
+  id: string;
+  email: string | null;
+  phone: string | null;
+  isActive: boolean;
+  mustChangePassword: boolean;
+  createdAt: string;
+  createdById: string | null;
+  role: { id: string; name: 'OVERSEER' | 'GOVERNOR' | 'LEADER' };
+  area: { id: string; name: string } | null;
+  governor: {
+    id: string;
+    displayName: string;
+    areaId: string;
+    area: { id: string; name: string };
+    service: { id: string; name: string };
+  } | null;
+  bacenta: {
+    id: string;
+    name: string;
+    governorId: string;
+    governor: {
+      id: string;
+      displayName: string;
+      area: { id: string; name: string };
+      service: { id: string; name: string };
+    };
+  } | null;
+}
+
 export const usersApi = {
   list: (accessToken: string, filters: ListUsersFilters = {}) => {
     const params = new URLSearchParams();
@@ -484,6 +775,14 @@ export const usersApi = {
     if (filters.isActive !== undefined) params.set('isActive', String(filters.isActive));
     const qs = params.toString();
     return request<UserRecord[]>(`/users${qs ? `?${qs}` : ''}`, { accessToken });
+  },
+  leadershipDirectory: (accessToken: string, filters: LeadershipDirectoryFilters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    });
+    const qs = params.toString();
+    return request<PaginatedResponse<LeadershipUserRecord>>(`/users/leadership-directory${qs ? `?${qs}` : ''}`, { accessToken });
   },
   get: (accessToken: string, id: string) => request<UserRecord>(`/users/${id}`, { accessToken }),
   create: (

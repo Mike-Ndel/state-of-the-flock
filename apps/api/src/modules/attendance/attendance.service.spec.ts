@@ -4,16 +4,35 @@ import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 
 function makeFakePrisma(overrides: any = {}) {
   const base: any = {
-    bacenta: { findUnique: jest.fn().mockResolvedValue({ id: 'bac-A', governorId: 'gov-A', governor: { areaId: 'area-1' } }) },
+    bacenta: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'bac-A',
+        governorId: 'gov-A',
+        isActive: true,
+        governor: {
+          areaId: 'area-1',
+          isActive: true,
+          area: { isActive: true },
+          service: { isActive: true },
+        },
+      }),
+    },
     attendanceSession: {
       findUnique: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
+      groupBy: jest.fn().mockResolvedValue([]),
       create: jest.fn(async ({ data }: any) => ({ id: 'sess-1', ...data })),
       update: jest.fn(async ({ data }: any) => ({ id: 'sess-1', ...data })),
     },
     person: { findMany: jest.fn().mockResolvedValue([{ id: 'p1', bacentaId: 'bac-A' }]) },
-    attendanceRecord: { upsert: jest.fn(async ({ create }: any) => ({ id: 'rec-1', ...create })) },
+    attendanceRecord: {
+      findMany: jest.fn().mockResolvedValue([{ personId: 'p1' }]),
+      upsert: jest.fn(async ({ create }: any) => ({ id: 'rec-1', ...create })),
+      groupBy: jest.fn().mockResolvedValue([]),
+    },
     auditLog: { create: jest.fn().mockResolvedValue({}) },
+    user: { findMany: jest.fn().mockResolvedValue([]) },
     $queryRaw: jest.fn().mockResolvedValue([]),
   };
   const prisma = { ...base, ...overrides } as any;
@@ -101,6 +120,41 @@ describe('AttendanceService', () => {
       expect(result.status).toBe('SUBMITTED');
       expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
       expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
+    });
+
+    it('rejects submitting when eligible members remain unmarked', async () => {
+      const fakePrisma: any = makeFakePrisma();
+      fakePrisma.person.findMany.mockResolvedValueOnce([{ id: 'p1' }, { id: 'p2' }]);
+      fakePrisma.attendanceRecord.findMany.mockResolvedValueOnce([{ personId: 'p1' }]);
+      fakePrisma.attendanceSession.findUnique.mockResolvedValueOnce({
+        id: 'sess-1',
+        bacentaId: 'bac-A',
+        status: 'OPEN',
+        bacenta: { governorId: 'gov-A', governor: { areaId: 'area-1' } },
+      });
+      const service = new AttendanceService(fakePrisma);
+
+      await expect(service.submitSession('sess-1', governorAtBacentaA))
+        .rejects.toThrow('Attendance is incomplete: 1 of 2 eligible members are unmarked.');
+      expect(fakePrisma.attendanceSession.update).not.toHaveBeenCalled();
+      expect(fakePrisma.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects submitting when the Bacenta has no eligible members', async () => {
+      const fakePrisma: any = makeFakePrisma();
+      fakePrisma.person.findMany.mockResolvedValueOnce([]);
+      fakePrisma.attendanceRecord.findMany.mockResolvedValueOnce([]);
+      fakePrisma.attendanceSession.findUnique.mockResolvedValueOnce({
+        id: 'sess-1',
+        bacentaId: 'bac-A',
+        status: 'OPEN',
+        bacenta: { governorId: 'gov-A', governor: { areaId: 'area-1' } },
+      });
+      const service = new AttendanceService(fakePrisma);
+
+      await expect(service.submitSession('sess-1', governorAtBacentaA))
+        .rejects.toThrow('Attendance cannot be submitted because this Bacenta has no eligible members.');
+      expect(fakePrisma.attendanceSession.update).not.toHaveBeenCalled();
     });
 
     it('rejects submitting a session that is already SUBMITTED (core requirement: no double-submit)', async () => {
@@ -197,6 +251,96 @@ describe('AttendanceService', () => {
       await service.listSessionsForUser(superAdmin, {});
       const callArgs = fakePrisma.attendanceSession.findMany.mock.calls[0][0];
       expect(callArgs.where).toEqual({ AND: [{}] });
+    });
+
+    describe('admin attendance directory', () => {
+      it('returns summary counts from actual session and Boolean mark records', async () => {
+        const fakePrisma: any = makeFakePrisma();
+        fakePrisma.attendanceSession.groupBy.mockResolvedValue([
+          { status: 'OPEN', _count: { _all: 2 } },
+          { status: 'SUBMITTED', _count: { _all: 1 } },
+          { status: 'REVIEWED', _count: { _all: 1 } },
+          { status: 'LOCKED', _count: { _all: 1 } },
+        ]);
+        fakePrisma.attendanceRecord.groupBy.mockResolvedValue([
+          { present: true, _count: { _all: 7 } },
+          { present: false, _count: { _all: 3 } },
+        ]);
+        const service = new AttendanceService(fakePrisma);
+        const superAdmin: any = { userId: 'admin-1', roleId: 'r-admin', roleName: 'SUPER_ADMIN', permissions: [], scope: { type: 'ALL' } };
+
+        await expect(service.adminDirectorySummary(superAdmin, { page: 1, pageSize: 20 })).resolves.toEqual({
+          totalSessions: 5,
+          openSessions: 2,
+          awaitingReview: 1,
+          reviewedSessions: 1,
+          presentCount: 7,
+          absentCount: 3,
+          totalMarked: 10,
+          attendanceRate: 70,
+        });
+      });
+
+      it('rejects directory access for non-Super Admins before querying', async () => {
+        const fakePrisma: any = makeFakePrisma();
+        const service = new AttendanceService(fakePrisma);
+
+        await expect(service.findAdminDirectory(governorAtBacentaA, {} as any)).rejects.toThrow(ForbiddenException);
+        expect(fakePrisma.attendanceSession.count).not.toHaveBeenCalled();
+        expect(fakePrisma.attendanceSession.findMany).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('findSessionForUser lifecycle actors', () => {
+      it('returns only public actor identity fields for submission and review history', async () => {
+        const fakePrisma: any = makeFakePrisma();
+        fakePrisma.attendanceSession.findUnique.mockResolvedValue({
+          id: 'sess-1',
+          bacentaId: 'bac-A',
+          submittedById: 'user-submit',
+          reviewedById: 'user-review',
+          bacenta: { governorId: 'gov-A', governor: { areaId: 'area-1' } },
+          records: [],
+        });
+        fakePrisma.user.findMany.mockResolvedValue([
+          { id: 'user-submit', email: 'governor@example.local', phone: null },
+          { id: 'user-review', email: null, phone: '+123456789' },
+        ]);
+        const service = new AttendanceService(fakePrisma);
+        const superAdmin: AuthenticatedUser = {
+          userId: 'admin-1',
+          roleId: 'r-admin',
+          roleName: 'SUPER_ADMIN',
+          permissions: [],
+          scope: { type: 'ALL' },
+        };
+
+        const session = await service.findSessionForUser('sess-1', superAdmin);
+
+        expect(session.submittedBy).toEqual({ id: 'user-submit', email: 'governor@example.local', phone: null });
+        expect(session.reviewedBy).toEqual({ id: 'user-review', email: null, phone: '+123456789' });
+        expect(fakePrisma.user.findMany).toHaveBeenCalledWith({
+          where: { id: { in: ['user-submit', 'user-review'] } },
+          select: { id: true, email: true, phone: true },
+        });
+      });
+
+      it('does not expose actor email or phone to scoped attendance users', async () => {
+        const fakePrisma: any = makeFakePrisma();
+        fakePrisma.attendanceSession.findUnique.mockResolvedValue({
+          id: 'sess-1',
+          bacentaId: 'bac-A',
+          submittedById: 'user-submit',
+          bacenta: { governorId: 'gov-A', governor: { areaId: 'area-1' } },
+          records: [],
+        });
+        const service = new AttendanceService(fakePrisma);
+
+        const session = await service.findSessionForUser('sess-1', governorAtBacentaA);
+
+        expect(session.submittedBy).toBeNull();
+        expect(fakePrisma.user.findMany).not.toHaveBeenCalled();
+      });
     });
   });
 });

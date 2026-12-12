@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { AreasService } from './areas.service';
 import { CreateAreaDto } from './dto/create-area.dto';
+import { UpdateAreaDto } from './dto/update-area.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
@@ -23,5 +24,23 @@ export class AreasController {
   @RequireAnyPermission('area:view:all', 'area:view:own')
   findAll(@CurrentUser() user: AuthenticatedUser) {
     return this.areasService.findAllForUser(user);
+  }
+
+  @Get('admin-directory')
+  @RequirePermissions('area:view:all')
+  adminDirectory(@CurrentUser() user: AuthenticatedUser) {
+    return this.areasService.findAdminDirectory(user);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('area:manage')
+  update(@Param('id') id: string, @Body() dto: UpdateAreaDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.areasService.update(id, dto, user.userId);
+  }
+
+  @Post(':id/deactivate')
+  @RequirePermissions('area:manage')
+  deactivate(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.areasService.deactivate(id, user.userId);
   }
 }

@@ -179,6 +179,10 @@ export default function AuditLogsPage() {
 
   /* Data state */
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
   const [filterOptions, setFilterOptions] = useState<{ actions: string[]; entityTypes: string[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -195,20 +199,23 @@ export default function AuditLogsPage() {
     setLoading(true);
     setError(null);
     try {
-      const apiFilters: Record<string, string> = {};
+      const apiFilters: Record<string, string | number> = { page, pageSize };
       if (filters.action) apiFilters.action = filters.action;
       if (filters.entityType) apiFilters.entityType = filters.entityType;
       if (filters.dateFrom) apiFilters.dateFrom = filters.dateFrom;
       if (filters.dateTo) apiFilters.dateTo = filters.dateTo;
 
       const data = await auditApi.list(accessToken, apiFilters);
-      setLogs(data);
+      setLogs(data.items);
+      setTotal(data.total);
+      setTotalPages(data.totalPages);
+      if (data.page !== page) setPage(data.page);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load audit logs');
     } finally {
       setLoading(false);
     }
-  }, [accessToken, filters]);
+  }, [accessToken, filters, page, pageSize]);
 
   const fetchFilterOptions = useCallback(async () => {
     if (!accessToken) return;
@@ -233,10 +240,12 @@ export default function AuditLogsPage() {
   /* ---------------------------------------------------------------- */
 
   function updateFilter(key: keyof FilterState, value: string) {
+    setPage(1);
     setFilters((prev) => ({ ...prev, [key]: value }));
   }
 
   function clearFilters() {
+    setPage(1);
     setFilters(EMPTY_FILTERS);
   }
 
@@ -367,9 +376,7 @@ export default function AuditLogsPage() {
             {/* Summary bar */}
             <div className="flex items-center justify-between border-b border-[#EBE7E4] px-5 py-3">
               <p className="text-[12.5px] text-text-secondary">
-                Showing{' '}
-                <span className="font-semibold text-text-primary">{logs.length}</span>{' '}
-                log{logs.length !== 1 ? 's' : ''}
+                Showing <span className="font-semibold text-text-primary">{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)}</span> of <span className="font-semibold text-text-primary">{total}</span> logs
               </p>
               <button
                 onClick={fetchLogs}
@@ -380,6 +387,25 @@ export default function AuditLogsPage() {
                 Refresh
               </button>
             </div>
+
+            <nav aria-label="Audit log pagination" className="flex flex-col gap-3 border-t border-[#EBE7E4] px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-[12px] text-text-secondary">Page {page} of {totalPages}</p>
+              <div className="flex items-center justify-end gap-2">
+                <select
+                  aria-label="Audit logs per page"
+                  value={pageSize}
+                  onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}
+                  className="h-9 rounded-[8px] border border-[#EBE7E4] px-2 text-[12px]"
+                >
+                  <option value={25}>25 per page</option>
+                  <option value={50}>50 per page</option>
+                  <option value={100}>100 per page</option>
+                  <option value={200}>200 per page</option>
+                </select>
+                <button type="button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page <= 1 || loading} className="h-9 rounded-[8px] border border-[#EBE7E4] px-3 text-[12px] font-medium disabled:opacity-50">Previous</button>
+                <button type="button" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={page >= totalPages || loading} className="h-9 rounded-[8px] border border-[#EBE7E4] px-3 text-[12px] font-medium disabled:opacity-50">Next</button>
+              </div>
+            </nav>
 
             {/* Desktop table */}
             <div className="hidden lg:block">

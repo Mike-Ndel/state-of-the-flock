@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/co
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { ListUsersQueryDto } from './dto/list-users-query.dto';
+import { AdminLeadershipDirectoryQueryDto } from './dto/admin-leadership-directory-query.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
@@ -17,6 +18,12 @@ export class UsersController {
   @RequirePermissions('user:view:all')
   async list(@Query() query: ListUsersQueryDto, @CurrentUser() actor: AuthenticatedUser) {
     return this.usersService.listUsers(actor, query);
+  }
+
+  @Get('leadership-directory')
+  @RequirePermissions('user:view:all')
+  async listLeadershipDirectory(@Query() query: AdminLeadershipDirectoryQueryDto, @CurrentUser() actor: AuthenticatedUser) {
+    return this.usersService.listLeadershipDirectory(actor, query);
   }
 
   @Get(':id')

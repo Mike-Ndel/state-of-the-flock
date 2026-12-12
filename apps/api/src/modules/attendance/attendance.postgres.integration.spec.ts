@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 import { PrismaService } from '../prisma/prisma.service';
 import { AttendanceService } from './attendance.service';
@@ -106,6 +106,15 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
     return service.openSession({ bacentaId, sundayDate: sundayDate.toISOString() }, recorder());
   }
 
+  async function markEntireRoster(sessionId: string) {
+    return service.recordAttendance(sessionId, {
+      marks: [
+        { personId: personIds[0], present: true },
+        { personId: personIds[1], present: false },
+      ],
+    }, recorder());
+  }
+
   async function waitForLockWaiters(expectedCount: number, timeoutMs = 8000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -141,18 +150,16 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
     const session = await openSession();
     const gate = await holdSessionLock(session.id);
     try {
-      const recording = service.recordAttendance(session.id, { marks: [{ personId: personIds[0], present: true }] }, recorder());
+      const recording = markEntireRoster(session.id);
       await waitForLockWaiters(1);
       const submission = service.submitSession(session.id, recorder());
       await waitForLockWaiters(2);
       gate.release();
 
       const [recordResult, submitResult] = await Promise.all([recording, submission]);
-      expect(recordResult).toHaveLength(1);
+      expect(recordResult).toHaveLength(2);
       expect(submitResult.status).toBe('SUBMITTED');
-      expect(await prisma.attendanceRecord.findMany({ where: { sessionId: session.id } })).toMatchObject([
-        { personId: personIds[0], bacentaId, present: true },
-      ]);
+      expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(2);
       expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('SUBMITTED');
     } finally {
       gate.release();
@@ -162,6 +169,7 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
 
   it('allows only one of two simultaneous submissions to transition the session', async () => {
     const session = await openSession();
+    await markEntireRoster(session.id);
     const gate = await holdSessionLock(session.id);
     try {
       const first = service.submitSession(session.id, recorder());
@@ -182,8 +190,20 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
     }
   }, 20000);
 
+  it('rejects an incomplete roster without changing the session or creating a submission audit', async () => {
+    const session = await openSession();
+    await service.recordAttendance(session.id, {
+      marks: [{ personId: personIds[0], present: true }],
+    }, recorder());
+
+    await expect(service.submitSession(session.id, recorder())).rejects.toBeInstanceOf(BadRequestException);
+    expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('OPEN');
+    expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_SUBMITTED' } })).toBe(0);
+  });
+
   it('rejects recording after submission without changing the database', async () => {
     const session = await openSession();
+    await markEntireRoster(session.id);
     await service.submitSession(session.id, recorder());
 
     await expect(service.recordAttendance(
@@ -192,12 +212,13 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
       recorder(),
     )).rejects.toThrow(ConflictException);
 
-    expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(0);
+    expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(2);
     expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('SUBMITTED');
   });
 
   it('serializes approval ahead of a racing recording and rejects the stale write', async () => {
     const session = await openSession();
+    await markEntireRoster(session.id);
     await service.submitSession(session.id, recorder());
     const gate = await holdSessionLock(session.id);
     try {
@@ -210,7 +231,7 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
       expect((await review).status).toBe('REVIEWED');
       await expect(recording).rejects.toThrow(ConflictException);
       expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('REVIEWED');
-      expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(0);
+      expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(2);
     } finally {
       gate.release();
       await gate.transaction;
@@ -272,6 +293,7 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
       ].sort((a, b) => a.personId.localeCompare(b.personId)));
 
     const returnedSession = await openSession();
+    await markEntireRoster(returnedSession.id);
     await service.submitSession(returnedSession.id, recorder());
     expect((await service.reviewSession(returnedSession.id, { decision: 'RETURN', reviewNotes: 'Please verify the roster.' }, reviewer())).status).toBe('OPEN');
     expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: returnedSession.id } })).reviewNotes).toBe('Please verify the roster.');

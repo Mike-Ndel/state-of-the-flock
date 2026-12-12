@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateGovernorDto } from './dto/create-governor.dto';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
@@ -11,9 +11,11 @@ export class GovernorsService {
   async create(dto: CreateGovernorDto, actorId: string) {
     const area = await this.prisma.area.findUnique({ where: { id: dto.areaId } });
     if (!area) throw new NotFoundException(`Area ${dto.areaId} does not exist.`);
+    if (!area.isActive) throw new ConflictException('A Governor must be assigned to an active Area.');
 
     const service = await this.prisma.service.findUnique({ where: { id: dto.serviceId } });
     if (!service) throw new NotFoundException(`Service ${dto.serviceId} does not exist.`);
+    if (!service.isActive) throw new ConflictException('A Governor must be assigned to an active Service.');
 
     const governor = await this.prisma.governor.create({
       data: { displayName: dto.displayName, areaId: dto.areaId, serviceId: dto.serviceId },

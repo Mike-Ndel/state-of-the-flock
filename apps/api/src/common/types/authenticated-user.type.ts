@@ -11,6 +11,7 @@ export interface AuthenticatedUser {
   roleId: string;
   roleName: 'SUPER_ADMIN' | 'OVERSEER' | 'GOVERNOR' | 'LEADER' | 'MINISTRY_LEADER';
   permissions: string[];
+  mustChangePassword?: boolean;
   scope: OrgScope;
 }
 

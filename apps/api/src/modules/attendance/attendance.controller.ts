@@ -3,6 +3,7 @@ import { AttendanceService } from './attendance.service';
 import { OpenSessionDto } from './dto/open-session.dto';
 import { RecordAttendanceDto } from './dto/record-attendance.dto';
 import { ReviewSessionDto } from './dto/review-session.dto';
+import { AdminAttendanceDirectoryQueryDto } from './dto/admin-attendance-directory-query.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
@@ -33,6 +34,24 @@ export class AttendanceController {
     @Query('dateTo') dateTo?: string,
   ) {
     return this.attendanceService.listSessionsForUser(user, { status, areaId, governorId, bacentaId, dateFrom, dateTo });
+  }
+
+  @Get('admin-directory')
+  @RequirePermissions('attendance:view:all')
+  adminDirectory(
+    @Query() query: AdminAttendanceDirectoryQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.attendanceService.findAdminDirectory(user, query);
+  }
+
+  @Get('admin-directory/summary')
+  @RequirePermissions('attendance:view:all')
+  adminDirectorySummary(
+    @Query() query: AdminAttendanceDirectoryQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.attendanceService.adminDirectorySummary(user, query);
   }
 
   @Get(':id')

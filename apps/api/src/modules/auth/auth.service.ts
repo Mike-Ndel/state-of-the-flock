@@ -26,11 +26,12 @@ export class AuthService {
 
     const accessToken = this.jwt.sign({ sub: user.id }, { expiresIn: ACCESS_TOKEN_TTL });
     const refreshToken = crypto.randomBytes(48).toString('hex');
+    const refreshTokenHash = hashRefreshToken(refreshToken);
 
     await this.prisma.session.create({
       data: {
         userId: user.id,
-        refreshToken,
+        refreshTokenHash,
         userAgent,
         ipAddress,
         expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
@@ -51,17 +52,40 @@ export class AuthService {
   }
 
   async refresh(refreshToken: string) {
-    const session = await this.prisma.session.findUnique({ where: { refreshToken } });
-    if (!session || session.revokedAt || session.expiresAt < new Date()) {
-      throw new UnauthorizedException('Refresh token is invalid or expired.');
-    }
+    const presentedTokenHash = hashRefreshToken(refreshToken);
+    const replacementToken = crypto.randomBytes(48).toString('hex');
+    const replacementTokenHash = hashRefreshToken(replacementToken);
+    const now = new Date();
+
+    const session = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.session.findUnique({ where: { refreshTokenHash: presentedTokenHash } });
+      if (!current || current.revokedAt || current.expiresAt <= now) {
+        throw new UnauthorizedException('Refresh token is invalid or expired.');
+      }
+
+      const rotated = await tx.session.updateMany({
+        where: {
+          id: current.id,
+          refreshTokenHash: presentedTokenHash,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { refreshTokenHash: replacementTokenHash },
+      });
+      if (rotated.count !== 1) {
+        throw new UnauthorizedException('Refresh token is invalid or expired.');
+      }
+
+      return current;
+    });
+
     const accessToken = this.jwt.sign({ sub: session.userId }, { expiresIn: ACCESS_TOKEN_TTL });
-    return { accessToken };
+    return { accessToken, refreshToken: replacementToken };
   }
 
   async logout(refreshToken: string) {
     await this.prisma.session.updateMany({
-      where: { refreshToken, revokedAt: null },
+      where: { refreshTokenHash: hashRefreshToken(refreshToken), revokedAt: null },
       data: { revokedAt: new Date() },
     });
   }
@@ -79,11 +103,15 @@ export class AuthService {
     if (!valid) throw new ForbiddenException('Current password is incorrect.');
 
     const passwordHash = await bcrypt.hash(newPassword, 12);
-    await this.prisma.user.update({ where: { id: userId }, data: { passwordHash, mustChangePassword: false } });
-    await this.revokeAllSessions(userId);
-
-    await this.prisma.auditLog.create({
-      data: { userId, action: 'PASSWORD_CHANGED', entityType: 'User', entityId: userId, metadata: {} },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: userId }, data: { passwordHash, mustChangePassword: false } });
+      await tx.session.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.auditLog.create({
+        data: { userId, action: 'PASSWORD_CHANGED', entityType: 'User', entityId: userId, metadata: {} },
+      });
     });
   }
 
@@ -115,4 +143,8 @@ export class AuthService {
       bacenta: user.bacenta,
     };
   }
+}
+
+function hashRefreshToken(refreshToken: string): string {
+  return crypto.createHash('sha256').update(refreshToken, 'utf8').digest('hex');
 }

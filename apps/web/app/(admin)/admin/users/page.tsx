@@ -1,9 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { Ban, Plus, Search, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
-import { usersApi, UserRecord, ListUsersFilters, ApiError } from '@/lib/api-client';
+import { usersApi, UserRecord, ListUsersFilters, ApiError, areasApi, governorsApi, bacentasApi } from '@/lib/api-client';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Avatar } from '@/components/ui/Avatar';
@@ -76,6 +76,22 @@ export default function UserManagementPage() {
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [roleName, setRoleName] = useState<'SUPER_ADMIN' | 'OVERSEER' | 'GOVERNOR' | 'LEADER'>('LEADER');
+  const [areaId, setAreaId] = useState('');
+  const [governorId, setGovernorId] = useState('');
+  const [bacentaId, setBacentaId] = useState('');
+  const [areas, setAreas] = useState<Array<{ id: string; name: string }>>([]);
+  const [governors, setGovernors] = useState<Array<{ id: string; displayName: string }>>([]);
+  const [bacentas, setBacentas] = useState<Array<{ id: string; name: string }>>([]);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [temporaryCredential, setTemporaryCredential] = useState<{ user: string; password: string } | null>(null);
+  const [deactivateId, setDeactivateId] = useState<string | null>(null);
+  const [deactivating, setDeactivating] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
 
   /* Debounce search input */
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
@@ -122,15 +138,151 @@ export default function UserManagementPage() {
     setStatusFilter('');
   }
 
+  async function openCreate() {
+    setCreateOpen(true);
+    setCreateError(null);
+    setTemporaryCredential(null);
+    if (!accessToken) return;
+    try {
+      const [areaRows, governorRows, bacentaRows] = await Promise.all([
+        areasApi.list(accessToken),
+        governorsApi.list(accessToken),
+        bacentasApi.list(accessToken),
+      ]);
+      setAreas(areaRows.map((row) => ({ id: row.id, name: row.name })));
+      setGovernors(governorRows.map((row) => ({ id: row.id, displayName: row.displayName })));
+      setBacentas(bacentaRows.map((row) => ({ id: row.id, name: row.name })));
+    } catch (failure) {
+      setCreateError(failure instanceof ApiError ? failure.message : 'Could not load organizational assignment options.');
+    }
+  }
+
+  async function createUser(event: React.FormEvent) {
+    event.preventDefault();
+    if (!accessToken || creating) return;
+    if (!email.trim() && !phone.trim()) {
+      setCreateError('Provide an email or phone number.');
+      return;
+    }
+    if (roleName === 'OVERSEER' && !areaId) {
+      setCreateError('Select exactly one Area for this Overseer.');
+      return;
+    }
+    if (roleName === 'GOVERNOR' && !governorId) {
+      setCreateError('Select exactly one Governor unit for this Governor.');
+      return;
+    }
+    if (roleName === 'LEADER' && !bacentaId) {
+      setCreateError('Select exactly one Bacenta for this Leader.');
+      return;
+    }
+    setCreating(true);
+    setCreateError(null);
+    setMessage(null);
+    try {
+      const result = await usersApi.create(accessToken, {
+        email: email.trim() || undefined,
+        phone: phone.trim() || undefined,
+        roleName,
+        ...(roleName === 'OVERSEER' ? { areaId } : {}),
+        ...(roleName === 'GOVERNOR' ? { governorId } : {}),
+        ...(roleName === 'LEADER' ? { bacentaId } : {}),
+      });
+      setTemporaryCredential({
+        user: result.user.email ?? result.user.phone ?? 'Provisioned account',
+        password: result.temporaryPassword,
+      });
+      setEmail('');
+      setPhone('');
+      setAreaId('');
+      setGovernorId('');
+      setBacentaId('');
+      await fetchUsers();
+    } catch (failure) {
+      setCreateError(failure instanceof ApiError ? failure.message : 'Could not provision this account.');
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function deactivateUser(userId: string) {
+    if (!accessToken || deactivating) return;
+    setDeactivating(true);
+    setCreateError(null);
+    setMessage(null);
+    try {
+      await usersApi.deactivate(accessToken, userId);
+      setDeactivateId(null);
+      setMessage('Account deactivated and existing sessions revoked.');
+      await fetchUsers();
+    } catch (failure) {
+      setCreateError(failure instanceof ApiError ? failure.message : 'Could not deactivate this account.');
+    } finally {
+      setDeactivating(false);
+    }
+  }
+
   return (
     <div>
       {/* Page header */}
       <div className="mb-6">
-        <h1 className="text-[22px] font-semibold tracking-tight text-text-primary" style={{ fontFamily: 'Georgia, serif' }}>
-          User Management
-        </h1>
-        <p className="mt-1 text-[13px] text-text-secondary">View and search user accounts</p>
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <h1 className="text-[22px] font-semibold tracking-tight text-text-primary" style={{ fontFamily: 'Georgia, serif' }}>
+              User Management
+            </h1>
+            <p className="mt-1 text-[13px] text-text-secondary">Provision, search and deactivate supported accounts</p>
+          </div>
+          {message && <p role="status" className="mb-4 rounded-md border border-green-200 bg-green-50 px-4 py-2 text-sm text-green-800">{message}</p>}
+          {!createOpen && createError && <p role="alert" className="mb-4 text-sm text-danger">{createError}</p>}
+          <button type="button" onClick={() => void openCreate()} className="inline-flex min-h-[44px] items-center gap-2 rounded-sm bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-dark">
+            <Plus size={16} /> Provision account
+          </button>
+        </div>
       </div>
+
+      {createOpen && (
+        <Card className="mb-4 !rounded-[14px] !border-[#EBE7E4] !p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-text-primary">Provision account</h2>
+              <p className="mt-1 text-xs text-text-secondary">The temporary credential is shown once and the user must change it at first login.</p>
+            </div>
+            <button type="button" aria-label="Close provision account form" onClick={() => setCreateOpen(false)} className="rounded-md p-2 text-text-secondary hover:bg-bg-subtle"><X size={16} /></button>
+          </div>
+          {temporaryCredential ? (
+            <div role="status" className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p className="font-semibold">Account provisioned: {temporaryCredential.user}</p>
+              <p className="mt-1 break-all">Temporary password: <span className="font-mono font-semibold">{temporaryCredential.password}</span></p>
+              <p className="mt-1 text-xs">Copy this credential now. It cannot be displayed again from this page.</p>
+            </div>
+          ) : (
+            <form onSubmit={createUser} className="mt-4 grid gap-3 md:grid-cols-2">
+              <label className="text-xs font-semibold text-text-secondary">Email
+                <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="account@example.test" className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal" />
+              </label>
+              <label className="text-xs font-semibold text-text-secondary">Phone
+                <input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+237..." className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal" />
+              </label>
+              <label className="text-xs font-semibold text-text-secondary">Role
+                <select value={roleName} onChange={(event) => { setRoleName(event.target.value as typeof roleName); setAreaId(''); setGovernorId(''); setBacentaId(''); }} className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal">
+                  <option value="SUPER_ADMIN">Super Admin</option>
+                  <option value="OVERSEER">Overseer</option>
+                  <option value="GOVERNOR">Governor</option>
+                  <option value="LEADER">Leader</option>
+                </select>
+              </label>
+              {roleName === 'OVERSEER' && <label className="text-xs font-semibold text-text-secondary">Area<select value={areaId} onChange={(event) => setAreaId(event.target.value)} className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal"><option value="">Select Area</option>{areas.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}</select></label>}
+              {roleName === 'GOVERNOR' && <label className="text-xs font-semibold text-text-secondary">Governor unit<select value={governorId} onChange={(event) => setGovernorId(event.target.value)} className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal"><option value="">Select Governor</option>{governors.map((governor) => <option key={governor.id} value={governor.id}>{governor.displayName}</option>)}</select></label>}
+              {roleName === 'LEADER' && <label className="text-xs font-semibold text-text-secondary">Bacenta<select value={bacentaId} onChange={(event) => setBacentaId(event.target.value)} className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal"><option value="">Select Bacenta</option>{bacentas.map((bacenta) => <option key={bacenta.id} value={bacenta.id}>{bacenta.name}</option>)}</select></label>}
+              <div className="md:col-span-2 flex justify-end">
+                <button type="submit" disabled={creating} className="inline-flex min-h-[44px] items-center rounded-md bg-primary px-4 text-sm font-semibold text-white disabled:opacity-50">{creating ? 'Provisioning…' : 'Create account'}</button>
+              </div>
+            </form>
+          )}
+          {createError && <p role="alert" className="mt-3 text-sm text-danger">{createError}</p>}
+        </Card>
+      )}
 
       {/* Search and filters */}
       <Card className="mb-4 !rounded-[14px] !border-[#EBE7E4] !p-4 !shadow-[0_1px_2px_rgba(28,20,16,0.04),0_1px_1px_rgba(28,20,16,0.03)]">
@@ -238,6 +390,7 @@ export default function UserManagementPage() {
                     <th scope="col" className="hidden px-4 py-3 font-semibold text-text-secondary md:table-cell">Assignment</th>
                     <th scope="col" className="hidden px-4 py-3 font-semibold text-text-secondary sm:table-cell">Status</th>
                     <th scope="col" className="hidden px-4 py-3 font-semibold text-text-secondary lg:table-cell">Created</th>
+                    <th scope="col" className="px-4 py-3 text-right font-semibold text-text-secondary">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -276,6 +429,18 @@ export default function UserManagementPage() {
                         {/* Created date — hidden until lg */}
                         <td className="hidden px-4 py-3 text-text-secondary lg:table-cell">
                           {formatDate(user.createdAt)}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {user.isActive ? (
+                            deactivateId === user.id ? (
+                              <div className="flex justify-end gap-2">
+                                <button type="button" onClick={() => setDeactivateId(null)} className="h-9 rounded-md border border-border px-2 text-xs">Cancel</button>
+                                <button type="button" onClick={() => void deactivateUser(user.id)} disabled={deactivating} className="h-9 rounded-md bg-danger px-2 text-xs font-semibold text-white disabled:opacity-50">{deactivating ? 'Deactivating…' : 'Confirm'}</button>
+                              </div>
+                            ) : (
+                              <button type="button" onClick={() => { setDeactivateId(user.id); setCreateError(null); setMessage(null); }} className="inline-flex h-9 items-center gap-1 rounded-md border border-[#F0D8D6] px-2 text-xs font-semibold text-danger"><Ban size={14} /> Deactivate</button>
+                            )
+                          ) : <span className="text-xs text-text-secondary">Inactive</span>}
                         </td>
                       </tr>
                     );

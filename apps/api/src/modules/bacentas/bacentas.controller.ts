@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { BacentasService } from './bacentas.service';
 import { CreateBacentaDto } from './dto/create-bacenta.dto';
+import { UpdateBacentaDto } from './dto/update-bacenta.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
@@ -24,9 +25,27 @@ export class BacentasController {
     return this.bacentasService.findAllForUser(user);
   }
 
+  @Get('admin-directory')
+  @RequirePermissions('bacenta:manage')
+  adminDirectory(@CurrentUser() user: AuthenticatedUser) {
+    return this.bacentasService.findAdminDirectory(user);
+  }
+
   @Get(':id')
   @RequirePermissions('bacenta:view:own')
   findOne(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.bacentasService.findOneForUser(id, user);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('bacenta:manage')
+  update(@Param('id') id: string, @Body() dto: UpdateBacentaDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.bacentasService.update(id, dto, user.userId);
+  }
+
+  @Post(':id/deactivate')
+  @RequirePermissions('bacenta:manage')
+  deactivate(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.bacentasService.deactivate(id, user.userId);
   }
 }

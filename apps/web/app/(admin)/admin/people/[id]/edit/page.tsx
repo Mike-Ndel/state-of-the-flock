@@ -40,7 +40,12 @@ export default function EditPersonPage() {
     return () => { active = false; };
   }, [accessToken, canManage, id]);
 
-  const options = useMemo(() => bacentas.map((item) => ({ value: item.id, label: `${item.name} — ${item.governor?.displayName ?? 'Governor'}` })), [bacentas]);
+  const options = useMemo(
+    () => bacentas
+      .filter((item) => item.isActive !== false || item.id === person?.bacentaId)
+      .map((item) => ({ value: item.id, label: `${item.name}${item.isActive === false ? ' (inactive)' : ''} — ${item.governor?.displayName ?? 'Governor'}` })),
+    [bacentas, person?.bacentaId],
+  );
 
   async function submit(event: FormEvent) {
     event.preventDefault();

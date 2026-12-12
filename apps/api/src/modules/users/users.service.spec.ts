@@ -185,6 +185,71 @@ describe('UsersService.listUsers', () => {
   });
 });
 
+describe('UsersService.listLeadershipDirectory', () => {
+  const leadershipUser = makeSafeUser({
+    role: { id: 'r-leader', name: 'LEADER' },
+    area: null,
+    governor: null,
+    bacenta: {
+      id: 'bac-1', name: 'Hope Bacenta', governorId: 'gov-1',
+      governor: {
+        id: 'gov-1', displayName: 'Governor One',
+        area: { id: 'area-1', name: 'North Area' },
+        service: { id: 'service-1', name: 'Sunday Service' },
+      },
+    },
+  });
+
+  it('filters by role, status and organizational assignment and returns paginated safe records', async () => {
+    const fakePrisma: any = {
+      user: {
+        count: jest.fn().mockResolvedValue(31),
+        findMany: jest.fn().mockResolvedValue([leadershipUser]),
+      },
+    };
+    const result = await new UsersService(fakePrisma).listLeadershipDirectory(superAdmin, {
+      roleName: 'LEADER',
+      isActive: false,
+      areaId: 'area-1',
+      serviceId: 'service-1',
+      bacentaId: 'bac-1',
+      sort: 'OLDEST',
+      page: 2,
+      pageSize: 10,
+    });
+
+    expect(result).toEqual({ items: [leadershipUser], total: 31, page: 2, pageSize: 10, totalPages: 4 });
+    const args = fakePrisma.user.findMany.mock.calls[0][0];
+    expect(args.where.AND).toEqual(expect.arrayContaining([
+      { role: { name: { in: ['OVERSEER', 'GOVERNOR', 'LEADER'] } } },
+      { role: { name: 'LEADER' } },
+      { isActive: false },
+      { OR: [{ areaId: 'area-1' }, { governor: { is: { areaId: 'area-1' } } }, { bacenta: { is: { governor: { is: { areaId: 'area-1' } } } } }] },
+    ]));
+    expect(args.skip).toBe(10);
+    expect(args.take).toBe(10);
+    expect(args.orderBy[0]).toEqual({ createdAt: 'asc' });
+    expect(args.select.passwordHash).toBeUndefined();
+  });
+
+  it('searches contacts and the actual related organization names', async () => {
+    const fakePrisma: any = {
+      user: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
+    };
+    await new UsersService(fakePrisma).listLeadershipDirectory(superAdmin, { search: 'North' });
+    const searchConditions = fakePrisma.user.count.mock.calls[0][0].where.AND[1].OR;
+    expect(searchConditions).toContainEqual({ email: { contains: 'North', mode: 'insensitive' } });
+    expect(searchConditions).toContainEqual({ area: { is: { name: { contains: 'North', mode: 'insensitive' } } } });
+    expect(searchConditions).toContainEqual({ bacenta: { is: { name: { contains: 'North', mode: 'insensitive' } } } });
+  });
+
+  it.each([governor, overseer, leader])('rejects non-Super Admin access', async (actor) => {
+    const fakePrisma: any = { user: { count: jest.fn(), findMany: jest.fn() } };
+    await expect(new UsersService(fakePrisma).listLeadershipDirectory(actor, {})).rejects.toThrow(ForbiddenException);
+    expect(fakePrisma.user.findMany).not.toHaveBeenCalled();
+  });
+});
+
 /* ------------------------------------------------------------------ */
 /*  getUserById                                                        */
 /* ------------------------------------------------------------------ */

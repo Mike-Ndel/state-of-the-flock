@@ -5,8 +5,9 @@ import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AllowForcedPasswordChange } from '../../common/decorators/allow-forced-password-change.decorator';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
-import { assertCsrf, clearAuthCookies, createCsrfToken, getRequestCookie, isTrustedOrigin, REFRESH_COOKIE, setAuthCookies, setCsrfCookie } from './auth-http-security';
+import { assertCsrf, clearAuthCookies, createCsrfToken, getRequestCookie, isTrustedOrigin, REFRESH_COOKIE, setAuthCookies, setCsrfCookie, setRefreshCookie } from './auth-http-security';
 import { AuthRateLimiter } from './auth-rate-limiter';
 
 @Controller('auth')
@@ -46,7 +47,12 @@ export class AuthController {
     if (!refreshToken) throw new UnauthorizedException('Refresh session is invalid or expired.');
 
     try {
-      return await this.authService.refresh(refreshToken);
+      const result = await this.authService.refresh(refreshToken);
+      if (cookieToken !== null) {
+        setRefreshCookie(response, result.refreshToken);
+        return { accessToken: result.accessToken };
+      }
+      return result;
     } catch (error) {
       if (error instanceof UnauthorizedException) clearAuthCookies(response);
       throw error;
@@ -65,6 +71,7 @@ export class AuthController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @AllowForcedPasswordChange()
   @Post('change-password')
   async changePassword(@CurrentUser() user: AuthenticatedUser, @Body() dto: ChangePasswordDto) {
     await this.authService.changePassword(user.userId, dto.currentPassword, dto.newPassword);
@@ -72,6 +79,7 @@ export class AuthController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @AllowForcedPasswordChange()
   @Get('me')
   async me(@CurrentUser() user: AuthenticatedUser) {
     return this.authService.getProfile(user.userId);

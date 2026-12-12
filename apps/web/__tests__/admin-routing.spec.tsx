@@ -6,10 +6,11 @@ import { render, screen, waitFor } from '@testing-library/react';
 
 const pushMock = jest.fn();
 const replaceMock = jest.fn();
+let mockPathname = '/admin';
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock, replace: replaceMock, back: jest.fn(), forward: jest.fn(), refresh: jest.fn(), prefetch: jest.fn() }),
-  usePathname: () => '/admin',
+  usePathname: () => mockPathname,
 }));
 
 jest.mock('next/image', () => ({
@@ -46,6 +47,7 @@ jest.mock('@/lib/auth-context', () => ({
 import AdminLayout from '../app/(admin)/layout';
 import AdminLandingPage from '../app/(admin)/admin/page';
 import MobileLayout from '../app/(mobile)/layout';
+import { AdminShell } from '../components/admin/AdminShell';
 import { BottomNav } from '../components/mobile/BottomNav';
 
 /* ------------------------------------------------------------------ */
@@ -54,6 +56,7 @@ import { BottomNav } from '../components/mobile/BottomNav';
 describe('Admin layout — role guard', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPathname = '/admin';
   });
 
   it('renders children for SUPER_ADMIN', () => {
@@ -107,6 +110,7 @@ describe('Admin layout — role guard', () => {
 describe('Admin landing page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPathname = '/admin';
     mockAuthValue = { profile: makeProfile('SUPER_ADMIN'), loading: false, logout: jest.fn() };
   });
 
@@ -127,6 +131,25 @@ describe('Admin landing page', () => {
     expect(screen.queryByText('Coming soon')).not.toBeInTheDocument();
   });
 
+  it('links to all three People pages from the admin shell', () => {
+    render(<AdminShell><p>admin content</p></AdminShell>);
+
+    expect(screen.getByRole('link', { name: /Members/ })).toHaveAttribute('href', '/admin/people');
+    expect(screen.getByRole('link', { name: /First Timers/ })).toHaveAttribute('href', '/admin/first-timers');
+    expect(screen.getByRole('link', { name: /Leaders/ })).toHaveAttribute('href', '/admin/leaders');
+  });
+
+  it('links to all Gatherings pages from the admin shell', () => {
+    render(<AdminShell><p>admin content</p></AdminShell>);
+
+    expect(screen.getByRole('link', { name: /^Attendance$/ })).toHaveAttribute('href', '/admin/attendance');
+    expect(screen.getByRole('link', { name: /Attendance Sessions/ })).toHaveAttribute('href', '/admin/attendance-sessions');
+    expect(screen.getByRole('link', { name: /^Areas$/ })).toHaveAttribute('href', '/admin/areas');
+    expect(screen.getByRole('link', { name: /^Services$/ })).toHaveAttribute('href', '/admin/services');
+    expect(screen.getByRole('link', { name: /^Bacentas$/ })).toHaveAttribute('href', '/admin/bacentas');
+    expect(screen.getByRole('link', { name: /^Ministries$/ })).toHaveAttribute('href', '/admin/ministries');
+  });
+
   it('keeps the implemented admin destinations behind the SUPER_ADMIN role restriction', async () => {
     mockAuthValue = { profile: makeProfile('GOVERNOR'), loading: false, logout: jest.fn() };
     render(<AdminLayout><AdminLandingPage /></AdminLayout>);
@@ -141,6 +164,7 @@ describe('Admin landing page', () => {
 describe('Mobile layout — SUPER_ADMIN guard', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPathname = '/admin';
   });
 
   it('redirects SUPER_ADMIN to /admin', async () => {
@@ -168,6 +192,16 @@ describe('Mobile layout — SUPER_ADMIN guard', () => {
     expect(screen.getByText('mobile content')).toBeInTheDocument();
     expect(replaceMock).not.toHaveBeenCalled();
   });
+
+  it('allows SUPER_ADMIN to use the existing follow-up manager without the mobile navigation', () => {
+    mockPathname = '/follow-ups';
+    mockAuthValue = { profile: makeProfile('SUPER_ADMIN'), loading: false, logout: jest.fn() };
+    render(<MobileLayout><p>follow-up manager</p></MobileLayout>);
+
+    expect(screen.getByText('follow-up manager')).toBeInTheDocument();
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -176,6 +210,7 @@ describe('Mobile layout — SUPER_ADMIN guard', () => {
 describe('BottomNav — SUPER_ADMIN safety net', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPathname = '/admin';
   });
 
   it('renders no tabs for SUPER_ADMIN', () => {

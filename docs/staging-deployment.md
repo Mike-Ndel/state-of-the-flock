@@ -14,7 +14,7 @@ The root [`render.yaml`](../render.yaml) defines project **State of the Flock**,
 | `stf-staging-api` | Node web service | Free | Frankfurt | NestJS API |
 | `stf-staging-db` | PostgreSQL 16 | Free | Frankfurt | Synthetic staging data |
 
-Before syncing, connect the Git repository and select a reviewed published revision that contains the full release and all three migrations. In Render's Blueprint preview, verify that these exact resources will be created or assigned to the intended **State of the Flock / Staging** environment. A Render Project with that name is reported to have been created already, but its current workspace state cannot be verified from this repository. If the preview proposes a duplicate Project/environment, unexpected resource suffixes, or changes to any unrelated resource, stop and resolve the target in the dashboard before applying. Do not approve any paid plan or resource. No infrastructure is created by this document.
+Before syncing, connect the Git repository and select a reviewed published revision that contains the full release and all four migrations. In Render's Blueprint preview, verify that these exact resources will be created or assigned to the intended **State of the Flock / Staging** environment. A Render Project with that name is reported to have been created already, but its current workspace state cannot be verified from this repository. If the preview proposes a duplicate Project/environment, unexpected resource suffixes, or changes to any unrelated resource, stop and resolve the target in the dashboard before applying. Do not approve any paid plan or resource. No infrastructure is created by this document.
 
 The Blueprint sets the database IP allow-list to empty, so it accepts private-network connections only by default. The API and database share Frankfurt; the API uses Render's internal database connection reference. The Free API is publicly reachable as a web service and can send private traffic to same-region data stores; it cannot receive private network traffic. The web and API endpoints are public `onrender.com` URLs protected by the application's authentication and HTTPS configuration.
 
@@ -61,6 +61,9 @@ The reviewed release must contain these migrations in order:
 1. `20260819000000_init`
 2. `20261209120000_add_migration_source_fingerprints`
 3. `20261210120000_add_follow_up_assignment_and_completion_note`
+4. `20261211200000_revoke_legacy_refresh_sessions`
+
+Migration 4 revokes existing refresh sessions. After it is applied, users must authenticate again. It does not reset passwords or deactivate user accounts.
 
 Procedure:
 

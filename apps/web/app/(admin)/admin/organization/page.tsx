@@ -24,6 +24,7 @@ import { StateMessage, LoadingState } from '@/components/ui/StateMessage';
 interface Service {
   id: string;
   name: string;
+  isActive?: boolean;
 }
 
 type TabId = 'areas' | 'services' | 'governors' | 'bacentas';
@@ -216,7 +217,7 @@ function CreateGovernorForm({
             required
           >
             <option value="">Select area...</option>
-            {areas.map((a) => (
+            {areas.filter((area) => area.isActive !== false).map((a) => (
               <option key={a.id} value={a.id}>{a.name}</option>
             ))}
           </select>
@@ -233,7 +234,7 @@ function CreateGovernorForm({
             required
           >
             <option value="">Select service...</option>
-            {services.map((s) => (
+            {services.filter((service) => service.isActive !== false).map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}
           </select>
@@ -294,6 +295,8 @@ function CreateBacentaForm({
   }
 
   const canSubmit = name.trim() && governorId;
+  const activeGovernors = governors.filter((governor) =>
+    governor.isActive !== false && governor.area?.isActive !== false && governor.service?.isActive !== false);
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -323,7 +326,7 @@ function CreateBacentaForm({
           required
         >
           <option value="">Select governor...</option>
-          {governors.map((g) => (
+          {activeGovernors.map((g) => (
             <option key={g.id} value={g.id}>{g.displayName}</option>
           ))}
         </select>
@@ -337,8 +340,8 @@ function CreateBacentaForm({
         {submitting ? 'Creating...' : 'Add Bacenta'}
       </button>
       {error && <p className="text-sm text-danger sm:self-center">{error}</p>}
-      {governors.length === 0 && (
-        <p className="text-sm text-text-secondary sm:self-center">Create a governor first before adding bacentas.</p>
+      {activeGovernors.length === 0 && (
+        <p className="text-sm text-text-secondary sm:self-center">Create an active Governor, Area and Service before adding Bacentas.</p>
       )}
     </form>
   );

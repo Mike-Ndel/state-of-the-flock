@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>State of the Flock — Church Management System</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
+<style>
+/* ============ TOKENS ============ */
+:root{
+  --red:#C1121F;
+  --red-600:#A80F1A;
+  --red-700:#8C0D16;
+  --red-50:#FDECEC;
+  --red-100:#FBD8D9;
+  --white:#FFFFFF;
+  --soft:#F5F5F5;
+  --success:#22C55E;
+  --success-bg:#E9FBF0;
+  --warning:#F59E0B;
+  --warning-bg:#FEF6E7;
+  --error:#DC2626;
+  --error-bg:#FDECEC;
+  --ink:#1D1B1A;
+  --ink-2:#3F3B39;
+  --muted:#7A746F;
+  --line:#EBE7E4;
+  --line-2:#E1DCD8;
+  --card:#FFFFFF;
+  --bg:#FBFAF9;
+  --shadow-sm: 0 1px 2px rgba(28,20,16,.04), 0 1px 1px rgba(28,20,16,.03);
+  --shadow-md: 0 6px 20px -6px rgba(28,20,16,.12), 0 2px 6px -2px rgba(28,20,16,.06);
+  --shadow-lg: 0 20px 45px -12px rgba(28,20,16,.22);
+  --radius-sm: 10px;
+  --radius: 14px;
+  --radius-lg: 18px;
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Fraunces', 'Iowan Old Style', Georgia, serif;
+  --sidebar-w: 264px;
+  --sidebar-w-collapsed: 76px;
+}
+html.dark{
+  --white:#17130F;
+  --soft:#1E1916;
+  --ink:#F3EFEC;
+  --ink-2:#D9D2CC;
+  --muted:#9A9088;
+  --line:#2B2521;
+  --line-2:#332C27;
+  --card:#1B1613;
+  --bg:#120E0C;
+  --red-50:#2A1414;
+  --shadow-sm: 0 1px 2px rgba(0,0,0,.3);
+  --shadow-md: 0 10px 30px -8px rgba(0,0,0,.5);
+  --shadow-lg: 0 24px 60px -14px rgba(0,0,0,.65);
+}
+*{box-sizing:border-box; margin:0; padding:0;}
+body{
+  font-family:var(--font-ui);
+  background:var(--bg);
+  color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+  transition:background .25s ease, color .25s ease;
+}
+::selection{ background:var(--red-100); color:var(--red-700); }
+a{color:inherit; text-decoration:none;}
+button{font-family:inherit; cursor:pointer;}
+::-webkit-scrollbar{width:8px; height:8px;}
+::-webkit-scrollbar-thumb{background:var(--line-2); border-radius:8px;}
+
+/* ============ SHEPHERD MOTIF (signature element) ============ */
+.flock-motif{
+  position:absolute; inset:0; pointer-events:none; opacity:.5;
+  background-image: radial-gradient(circle, rgba(255,255,255,.14) 1.6px, transparent 1.6px);
+  background-size: 26px 26px;
+}
+.crook-icon{ display:inline-block; }
+
+/* ============ LOGIN SCREEN ============ */
+#screen-login{
+  min-height:100vh;
+  display:grid;
+  grid-template-columns: 1.05fr 1fr;
+  background:var(--bg);
+}
+.login-visual{
+  position:relative;
+  background: linear-gradient(160deg, #A80F1A 0%, #C1121F 42%, #7A0C13 100%);
+  overflow:hidden;
+  display:flex; flex-direction:column; justify-content:space-between;
+  padding:56px;
+  color:#fff;
+}
+.login-visual .brandmark{ display:flex; align-items:center; gap:12px; font-weight:600; font-size:15px; letter-spacing:.02em; position:relative; z-index:2;}
+.login-visual .brandmark .mark{
+  width:38px;height:38px;border-radius:11px;background:rgba(255,255,255,.16);
+  display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.25);
+}
+.flock-rings{
+  position:absolute; right:-120px; top:50%; transform:translateY(-50%);
+  width:640px; height:640px;
+}
+.login-hero-copy{ position:relative; z-index:2; max-width:460px; }
+.login-hero-copy .eyebrow{ font-size:13px; letter-spacing:.14em; text-transform:uppercase; opacity:.75; margin-bottom:18px; font-weight:600;}
+.login-hero-copy h1{
+  font-family:var(--font-display); font-weight:600; font-size:44px; line-height:1.12; letter-spacing:-.01em; margin-bottom:18px;
+}
+.login-hero-copy p{ font-size:16px; line-height:1.6; opacity:.86; }
+.login-stats{ position:relative; z-index:2; display:flex; gap:36px; }
+.login-stats div b{ display:block; font-size:26px; font-family:var(--font-display); }
+.login-stats div span{ font-size:12.5px; opacity:.75; }
+
+.login-form-side{ display:flex; align-items:center; justify-content:center; padding:40px; }
+.login-card{
+  width:100%; max-width:400px;
+  background: var(--card);
+  border:1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding:40px 38px 32px;
+  box-shadow: var(--shadow-lg);
+}
+.login-card h2{ font-family:var(--font-display); font-size:26px; font-weight:600; margin-bottom:6px; }
+.login-card .sub{ color:var(--muted); font-size:14px; margin-bottom:28px; }
+.field{ margin-bottom:16px; }
+.field label{ display:block; font-size:12.5px; font-weight:600; color:var(--ink-2); margin-bottom:7px; }
+.field input{
+  width:100%; padding:11px 14px; border-radius:10px; border:1.5px solid var(--line-2);
+  background:var(--bg); color:var(--ink); font-size:14px; outline:none; transition:.15s;
+}
+.field input:focus{ border-color:var(--red); box-shadow:0 0 0 3px var(--red-50); }
+.row-between{ display:flex; align-items:center; justify-content:space-between; margin:14px 0 22px; font-size:13px;}
+.checkbox-row{ display:flex; align-items:center; gap:8px; color:var(--ink-2); }
+.checkbox-row input{ accent-color:var(--red); width:15px; height:15px; }
+.link-red{ color:var(--red); font-weight:600; }
+.btn{
+  border:none; border-radius:10px; padding:11px 18px; font-weight:600; font-size:14px;
+  display:inline-flex; align-items:center; justify-content:center; gap:8px; transition:.15s;
+}
+.btn-primary{ background:var(--red); color:#fff; width:100%; box-shadow:0 6px 18px -4px rgba(193,18,31,.5);}
+.btn-primary:hover{ background:var(--red-600); transform:translateY(-1px); }
+.btn-secondary{ background:var(--soft); color:var(--ink); border:1px solid var(--line-2); }
+.btn-secondary:hover{ background:var(--line); }
+.btn-ghost{ background:transparent; color:var(--ink-2); }
+.divider-or{ display:flex; align-items:center; gap:12px; margin:22px 0; color:var(--muted); font-size:12px; }
+.divider-or::before, .divider-or::after{ content:""; flex:1; height:1px; background:var(--line); }
+.login-footnote{ text-align:center; font-size:12.5px; color:var(--muted); margin-top:22px; }
+
+/* ============ APP SHELL ============ */
+#screen-app{ display:none; }
+#screen-app.active{ display:flex; }
+.shell{ display:flex; width:100%; min-height:100vh; }
+
+.sidebar{
+  width:var(--sidebar-w); flex-shrink:0; background:var(--card); border-right:1px solid var(--line);
+  display:flex; flex-direction:column; position:sticky; top:0; height:100vh; transition:width .2s ease;
+  z-index:40;
+}
+.sidebar.collapsed{ width:var(--sidebar-w-collapsed); }
+.sidebar-head{ display:flex; align-items:center; gap:11px; padding:20px 20px 16px; }
+.sidebar-head .mark{
+  width:34px; height:34px; border-radius:10px; background:var(--red); color:#fff; flex-shrink:0;
+  display:flex; align-items:center; justify-content:center; box-shadow:0 4px 12px -2px rgba(193,18,31,.45);
+}
+.sidebar-head .word{ font-family:var(--font-display); font-weight:600; font-size:15.5px; line-height:1.15; white-space:nowrap; overflow:hidden;}
+.sidebar-head .word small{ display:block; font-family:var(--font-ui); font-weight:500; font-size:10.5px; color:var(--muted); letter-spacing:.04em; text-transform:uppercase; margin-top:1px;}
+.sidebar.collapsed .word{ display:none; }
+
+.nav-scroll{ flex:1; overflow-y:auto; padding:6px 12px 12px; }
+.nav-group-label{ font-size:10.5px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:var(--muted); padding:14px 12px 6px; }
+.sidebar.collapsed .nav-group-label{ display:none; }
+.nav-item{
+  display:flex; align-items:center; gap:11px; padding:9px 12px; border-radius:9px; font-size:13.6px; font-weight:500;
+  color:var(--ink-2); margin-bottom:1px; position:relative; white-space:nowrap; overflow:hidden;
+}
+.nav-item svg{ flex-shrink:0; width:17px; height:17px; }
+.nav-item:hover{ background:var(--soft); color:var(--ink); }
+.nav-item.active{ background:var(--red-50); color:var(--red-700); font-weight:600; }
+html.dark .nav-item.active{ color:#FF8A8F; }
+.nav-item .label{ overflow:hidden; text-overflow:ellipsis; }
+.sidebar.collapsed .nav-item .label{ display:none; }
+.sidebar.collapsed .nav-item{ justify-content:center; }
+.nav-item .badge{ margin-left:auto; background:var(--red); color:#fff; font-size:10.5px; font-weight:700; padding:1.5px 6px; border-radius:20px; }
+.sidebar.collapsed .badge{ display:none; }
+
+.sidebar-foot{ padding:14px; border-top:1px solid var(--line); }
+.collapse-btn{
+  width:100%; display:flex; align-items:center; gap:10px; justify-content:center; padding:8px; border-radius:9px;
+  background:var(--soft); border:1px solid var(--line-2); color:var(--muted); font-size:12px; font-weight:600;
+}
+.collapse-btn:hover{ color:var(--ink); }
+
+.main-col{ flex:1; min-width:0; display:flex; flex-direction:column; }
+.topbar{
+  position:sticky; top:0; z-index:30; height:64px; background:var(--card); border-bottom:1px solid var(--line);
+  display:flex; align-items:center; gap:16px; padding:0 24px; box-shadow: 0 1px 0 rgba(0,0,0,.02);
+}
+.search-wrap{
+  flex:1; max-width:420px; display:flex; align-items:center; gap:9px; background:var(--soft); border:1px solid var(--line-2);
+  border-radius:10px; padding:8px 12px; color:var(--muted);
+}
+.search-wrap input{ border:none; background:transparent; outline:none; font-size:13.5px; color:var(--ink); width:100%; }
+.search-wrap svg{ flex-shrink:0; }
+.kbd{ font-size:10.5px; border:1px solid var(--line-2); border-radius:5px; padding:1px 5px; color:var(--muted); }
+.topbar-right{ margin-left:auto; display:flex; align-items:center; gap:8px; }
+.icon-btn{
+  width:36px; height:36px; border-radius:10px; display:flex; align-items:center; justify-content:center;
+  color:var(--ink-2); border:1px solid transparent; position:relative;
+}
+.icon-btn:hover{ background:var(--soft); border-color:var(--line-2); }
+.dot-ping{ position:absolute; top:7px; right:7px; width:7px; height:7px; border-radius:50%; background:var(--red); border:1.5px solid var(--card); }
+.lang-toggle{ display:flex; border:1px solid var(--line-2); border-radius:9px; overflow:hidden; font-size:11.5px; font-weight:700; }
+.lang-toggle button{ padding:7px 10px; background:var(--soft); color:var(--muted); border:none; }
+.lang-toggle button.active{ background:var(--red); color:#fff; }
+.topbar-avatar{ display:flex; align-items:center; gap:9px; padding:5px 10px 5px 5px; border-radius:11px; border:1px solid var(--line-2); }
+.topbar-avatar:hover{ background:var(--soft); }
+.avatar{ width:28px; height:28px; border-radius:8px; background:linear-gradient(135deg,#C1121F,#7A0C13); color:#fff; display:flex; align-items:center; justify-content:center; font-size:11.5px; font-weight:700; flex-shrink:0;}
+.topbar-avatar .who{ line-height:1.2; }
+.topbar-avatar .who b{ display:block; font-size:12.5px; }
+.topbar-avatar .who span{ font-size:10.5px; color:var(--muted); }
+
+.content{ padding:26px 28px 60px; max-width:1440px; width:100%; margin:0 auto; }
+.view{ display:none; animation: fadein .35s ease; }
+.view.active{ display:block; }
+@keyframes fadein{ from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:translateY(0);} }
+
+.page-head{ display:flex; align-items:flex-end; justify-content:space-between; margin-bottom:22px; flex-wrap:wrap; gap:14px;}
+.page-head h1{ font-family:var(--font-display); font-size:26px; font-weight:600; letter-spacing:-.01em; }
+.page-head p{ color:var(--muted); font-size:13.5px; margin-top:4px; }
+
+/* ============ CARDS / GRID ============ */
+.card{ background:var(--card); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow-sm); }
+.kpi-grid{ display:grid; grid-template-columns:repeat(6,1fr); gap:14px; margin-bottom:20px; }
+.kpi-card{ padding:18px 18px 14px; display:flex; flex-direction:column; gap:10px; }
+.kpi-top{ display:flex; align-items:center; justify-content:space-between; }
+.kpi-icon{ width:32px; height:32px; border-radius:9px; display:flex; align-items:center; justify-content:center; }
+.kpi-label{ font-size:12px; color:var(--muted); font-weight:600; }
+.kpi-value{ font-family:var(--font-display); font-size:25px; font-weight:600; line-height:1; }
+.kpi-trend{ display:inline-flex; align-items:center; gap:3px; font-size:11.5px; font-weight:700; padding:2px 7px; border-radius:20px; width:fit-content; }
+.trend-up{ color:var(--success); background:var(--success-bg); }
+.trend-down{ color:var(--error); background:var(--error-bg); }
+.spark{ height:28px; margin-top:2px; }
+
+.grid-2{ display:grid; grid-template-columns:1.55fr 1fr; gap:16px; margin-bottom:16px; }
+.grid-3{ display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-bottom:16px; }
+.grid-4{ display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-bottom:16px; }
+.panel{ padding:20px 20px 16px; }
+.panel-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
+.panel-head h3{ font-size:14.5px; font-weight:700; }
+.panel-head .sub{ font-size:11.5px; color:var(--muted); margin-top:2px; }
+.pill-tab{ display:flex; background:var(--soft); border-radius:8px; padding:3px; font-size:11.5px; font-weight:600; }
+.pill-tab span{ padding:5px 10px; border-radius:6px; color:var(--muted); }
+.pill-tab span.active{ background:var(--card); color:var(--ink); box-shadow:var(--shadow-sm); }
+.chart-box{ height:230px; }
+.chart-box.sm{ height:190px; }
+
+.progress-row{ display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
+.progress-row:last-child{ border-bottom:none; }
+.avatar-sm{ width:30px; height:30px; border-radius:8px; background:var(--soft); display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:var(--ink-2); flex-shrink:0;}
+.progress-info{ flex:1; min-width:0; }
+.progress-info .top-line{ display:flex; justify-content:space-between; font-size:12.5px; font-weight:600; margin-bottom:5px;}
+.progress-info .top-line span.pct{ color:var(--muted); font-weight:700; }
+.bar-track{ height:6px; background:var(--soft); border-radius:20px; overflow:hidden; }
+.bar-fill{ height:100%; border-radius:20px; background:var(--red); }
+.status-chip{ font-size:10.5px; font-weight:700; padding:2px 8px; border-radius:20px; flex-shrink:0; }
+.chip-green{ background:var(--success-bg); color:#158244; }
+.chip-amber{ background:var(--warning-bg); color:#B4740E; }
+.chip-red{ background:var(--error-bg); color:var(--red-700); }
+.chip-gray{ background:var(--soft); color:var(--muted); }
+
+.timeline-item{ display:flex; gap:12px; padding:11px 0; }
+.timeline-item .tdot{ width:30px; height:30px; border-radius:9px; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+.timeline-item .tcontent p{ font-size:13px; font-weight:600; }
+.timeline-item .tcontent span{ font-size:11.5px; color:var(--muted); }
+
+.followup-card{ padding:16px 16px 14px; }
+.followup-card .fnum{ font-family:var(--font-display); font-size:28px; font-weight:600; }
+.followup-card .flabel{ font-size:12px; color:var(--muted); font-weight:600; margin-top:2px;}
+.followup-card .ftag{ display:inline-block; margin-top:10px; font-size:11px; font-weight:700; }
+
+/* ============ TABLE / MEMBERS ============ */
+.toolbar{ display:flex; align-items:center; gap:10px; margin-bottom:16px; flex-wrap:wrap; }
+.toolbar .search-wrap{ max-width:280px; }
+.select-chip{ display:flex; align-items:center; gap:6px; border:1px solid var(--line-2); background:var(--card); padding:8px 12px; border-radius:9px; font-size:12.5px; font-weight:600; color:var(--ink-2); }
+.select-chip:hover{ background:var(--soft); }
+.view-toggle{ display:flex; border:1px solid var(--line-2); border-radius:9px; overflow:hidden; margin-left:auto; }
+.view-toggle button{ padding:8px 11px; background:var(--card); border:none; color:var(--muted); display:flex; }
+.view-toggle button.active{ background:var(--soft); color:var(--ink); }
+
+table{ width:100%; border-collapse:collapse; font-size:13px; }
+thead th{ text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-weight:700; padding:11px 14px; border-bottom:1px solid var(--line); white-space:nowrap;}
+tbody td{ padding:11px 14px; border-bottom:1px solid var(--line); vertical-align:middle; }
+tbody tr:hover{ background:var(--soft); }
+tbody tr:last-child td{ border-bottom:none; }
+.member-cell{ display:flex; align-items:center; gap:10px; }
+.member-cell b{ display:block; font-size:13px; }
+.member-cell span{ font-size:11.5px; color:var(--muted); }
+.badge-class{ font-size:10.5px; font-weight:700; padding:3px 9px; border-radius:20px; }
+input[type=checkbox]{ accent-color:var(--red); width:15px; height:15px; }
+
+.pagination{ display:flex; align-items:center; justify-content:space-between; margin-top:16px; font-size:12.5px; color:var(--muted); }
+.page-btns{ display:flex; gap:6px; }
+.page-btns button{ width:30px; height:30px; border-radius:8px; border:1px solid var(--line-2); background:var(--card); color:var(--ink-2); font-size:12px; font-weight:600; }
+.page-btns button.active{ background:var(--red); color:#fff; border-color:var(--red); }
+
+/* ============ ATTENDANCE ENTRY (mobile-first) ============ */
+.att-shell{ max-width:420px; margin:0 auto; background:var(--card); border-radius:var(--radius-lg); border:1px solid var(--line); box-shadow:var(--shadow-md); overflow:hidden; }
+.att-head{ background:linear-gradient(135deg,#C1121F,#8C0D16); color:#fff; padding:20px 20px 46px; position:relative; }
+.att-head h3{ font-size:17px; font-weight:700; }
+.att-head p{ font-size:12px; opacity:.85; margin-top:3px;}
+.att-progress-pill{ position:absolute; left:20px; right:20px; bottom:-20px; background:var(--card); border-radius:12px; box-shadow:var(--shadow-md); padding:12px 16px; display:flex; align-items:center; justify-content:space-between; border:1px solid var(--line);}
+.att-progress-pill b{ font-size:15px; }
+.att-progress-pill span{ font-size:11px; color:var(--muted); }
+.att-list{ padding:34px 14px 10px; }
+.att-search{ margin:0 6px 12px; }
+.att-row{ display:flex; align-items:center; gap:11px; padding:10px 6px; border-bottom:1px solid var(--line); }
+.att-row:last-child{ border-bottom:none; }
+.att-row .info{ flex:1; min-width:0; }
+.att-row .info b{ font-size:13.5px; display:block; }
+.att-row .info span{ font-size:11.5px; color:var(--muted); }
+.att-btns{ display:flex; gap:6px; }
+.att-btn{ width:38px; height:38px; border-radius:10px; border:1.5px solid var(--line-2); background:var(--card); display:flex; align-items:center; justify-content:center; font-size:16px; color:var(--muted); }
+.att-btn.present.on{ background:var(--success-bg); border-color:var(--success); color:#158244; }
+.att-btn.absent.on{ background:var(--error-bg); border-color:var(--error); color:var(--red-700); }
+.att-btn.first.on{ background:var(--warning-bg); border-color:var(--warning); color:#B4740E; }
+.att-sticky{ position:sticky; bottom:0; background:var(--card); border-top:1px solid var(--line); padding:14px 16px; }
+
+/* ============ CAMPAIGNS ============ */
+.campaign-card{ padding:18px; display:flex; flex-direction:column; gap:12px; }
+.campaign-card .ctop{ display:flex; justify-content:space-between; align-items:flex-start; }
+.campaign-card h4{ font-size:15px; font-weight:700; }
+.campaign-card .meta{ font-size:11.5px; color:var(--muted); margin-top:3px; }
+.ring-wrap{ display:flex; align-items:center; gap:14px; }
+.donut-ring{ width:56px; height:56px; border-radius:50%; flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; }
+.campaign-foot{ display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); border-top:1px solid var(--line); padding-top:10px; }
+
+/* ============ REPORTS ============ */
+.filter-bar{ display:flex; flex-wrap:wrap; gap:10px; padding:16px; margin-bottom:18px; }
+.report-actions{ display:flex; gap:8px; flex-wrap:wrap; }
+
+/* misc */
+.text-muted{ color:var(--muted); }
+.mb-tight{ margin-bottom:10px; }
+@media (max-width: 1200px){ .kpi-grid{ grid-template-columns:repeat(3,1fr);} .grid-2{ grid-template-columns:1fr;} .grid-3{ grid-template-columns:repeat(2,1fr);} .grid-4{grid-template-columns:repeat(2,1fr);} }
+@media (max-width: 860px){
+  #screen-login{ grid-template-columns:1fr; } .login-visual{ display:none; }
+  .sidebar{ position:fixed; left:-100%; height:100vh; } .sidebar.mobile-open{ left:0; }
+  .kpi-grid{ grid-template-columns:repeat(2,1fr);} .grid-3{grid-template-columns:1fr;} .grid-4{grid-template-columns:1fr;}
+  .content{ padding:18px 14px 50px; }
+}
+</style>
+</head>
+<body>
+
+<!-- ============================================================ LOGIN ============================================================ -->
+<div id="screen-login">
+  <div class="login-visual">
+    <div class="flock-motif"></div>
+    <svg class="flock-rings" viewBox="0 0 640 640" fill="none">
+      <circle cx="320" cy="320" r="300" stroke="rgba(255,255,255,.10)" stroke-width="1"/>
+      <circle cx="320" cy="320" r="230" stroke="rgba(255,255,255,.12)" stroke-width="1"/>
+      <circle cx="320" cy="320" r="160" stroke="rgba(255,255,255,.14)" stroke-width="1"/>
+      <g opacity=".9">
+        <circle cx="320" cy="320" r="7" fill="#fff"/>
+        <circle cx="360" cy="280" r="5.5" fill="#fff" opacity=".8"/>
+        <circle cx="270" cy="300" r="5.5" fill="#fff" opacity=".8"/>
+        <circle cx="300" cy="370" r="5" fill="#fff" opacity=".7"/>
+        <circle cx="380" cy="360" r="5" fill="#fff" opacity=".7"/>
+        <circle cx="250" cy="250" r="4" fill="#fff" opacity=".6"/>
+        <circle cx="400" cy="250" r="4.5" fill="#fff" opacity=".6"/>
+      </g>
+    </svg>
+    <div class="brandmark">
+      <div class="mark">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 3c-2 3-2 4-2 6a2 2 0 0 0 4 0c0-2 0-3-2-6z"/><path d="M12 9v12"/><path d="M7 15c0 3 2 5 5 6 3-1 5-3 5-6"/></svg>
+      </div>
+      State of the Flock
+    </div>
+    <div class="login-hero-copy">
+      <div class="eyebrow">Church Operating System</div>
+      <h1>Know every sheep by name.</h1>
+      <p>Membership, attendance, shepherding and analytics — brought together so no one in your flock goes unnoticed.</p>
+    </div>
+    <div class="login-stats">
+      <div><b>128k+</b><span>Members tracked</span></div>
+      <div><b>94%</b><span>Weekly submission rate</span></div>
+      <div><b>340</b><span>Congregations onboard</span></div>
+    </div>
+  </div>
+
+  <div class="login-form-side">
+    <div class="login-card">
+      <h2>Welcome back</h2>
+      <div class="sub">Sign in to State of the Flock to continue shepherding.</div>
+      <div class="field">
+        <label>Email address</label>
+        <input type="email" placeholder="you@yourchurch.org" value="pastor.ekim@stateoftheflock.app">
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input type="password" placeholder="••••••••••" value="••••••••••">
+      </div>
+      <div class="row-between">
+        <label class="checkbox-row"><input type="checkbox" checked> Remember me</label>
+        <a class="link-red" href="#">Forgot password?</a>
+      </div>
+      <button class="btn btn-primary" onclick="enterApp()">
+        Sign in
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+      <div class="divider-or">or continue with</div>
+      <button class="btn btn-secondary" style="width:100%">Single Sign-On (SSO)</button>
+      <div class="login-footnote">New congregation? <a class="link-red" href="#">Request access</a></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================ APP SHELL ============================================================ -->
+<div id="screen-app">
+<div class="shell">
+
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <div class="mark">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 3c-2 3-2 4-2 6a2 2 0 0 0 4 0c0-2 0-3-2-6z"/><path d="M12 9v12"/><path d="M7 15c0 3 2 5 5 6 3-1 5-3 5-6"/></svg>
+      </div>
+      <div class="word">State of the Flock<small>STF Platform</small></div>
+    </div>
+
+    <nav class="nav-scroll" id="navScroll"></nav>
+
+    <div class="sidebar-foot">
+      <button class="collapse-btn" onclick="toggleSidebar()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 3v18M15 3v18"/></svg>
+        <span id="collapseLabel">Collapse</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <button class="icon-btn" onclick="document.getElementById('sidebar').classList.toggle('mobile-open')" style="display:none" id="mobileMenuBtn">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <div class="search-wrap">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input placeholder="Search members, areas, bacentas…">
+        <span class="kbd">⌘K</span>
+      </div>
+      <div class="topbar-right">
+        <div class="lang-toggle">
+          <button class="active">EN</button>
+          <button>FR</button>
+        </div>
+        <button class="icon-btn" onclick="document.documentElement.classList.toggle('dark')" title="Toggle dark mode">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36A5.4 5.4 0 0 1 12 3z"/></svg>
+        </button>
+        <button class="icon-btn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="dot-ping"></span></button>
+        <div class="topbar-avatar">
+          <div class="avatar">EK</div>
+          <div class="who"><b>Ekim N.</b><span>Senior Pastor</span></div>
+        </div>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- ===================== DASHBOARD VIEW ===================== -->
+      <section class="view active" id="view-dashboard">
+        <div class="page-head">
+          <div>
+            <h1>Good morning, Ekim 👋</h1>
+            <p>Here's how the flock is doing across all areas this week.</p>
+          </div>
+          <div style="display:flex;gap:10px;">
+            <button class="btn btn-secondary">Week: Jul 20–26</button>
+            <button class="btn btn-primary">+ New Report</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="grid-2">
+          <div class="card panel">
+            <div class="panel-head">
+              <div><h3>Weekly Attendance</h3><div class="sub">Present vs. expected, last 8 weeks</div></div>
+              <div class="pill-tab"><span class="active">Weekly</span><span>Monthly</span></div>
+            </div>
+            <div class="chart-box"><canvas id="chartAttendance"></canvas></div>
+          </div>
+          <div class="card panel">
+            <div class="panel-head"><div><h3>Attendance by Area</h3><div class="sub">Share of this week's total</div></div></div>
+            <div class="chart-box"><canvas id="chartDonut"></canvas></div>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="card panel">
+            <div class="panel-head"><div><h3>Monthly Growth</h3><div class="sub">Net new members</div></div></div>
+            <div class="chart-box sm"><canvas id="chartGrowth"></canvas></div>
+          </div>
+          <div class="card panel">
+            <div class="panel-head"><div><h3>Attendance by Service</h3><div class="sub">This Sunday</div></div></div>
+            <div class="chart-box sm"><canvas id="chartService"></canvas></div>
+          </div>
+          <div class="card panel">
+            <div class="panel-head"><div><h3>Member Classification</h3><div class="sub">All active members</div></div></div>
+            <div class="chart-box sm"><canvas id="chartClass"></canvas></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card panel">
+            <div class="panel-head">
+              <div><h3>Governor Submission Status</h3><div class="sub">42 of 48 governors submitted · deadline in 2h 14m</div></div>
+              <span class="status-chip chip-amber">87.5% submitted</span>
+            </div>
+            <div id="submissionList"></div>
+          </div>
+          <div class="card panel">
+            <div class="panel-head"><div><h3>Recent Activity</h3></div></div>
+            <div id="timelineList"></div>
+          </div>
+        </div>
+
+        <div class="panel-head" style="margin:6px 0 12px;"><div><h3 style="font-size:15.5px;">Follow-Up Snapshot</h3></div></div>
+        <div class="grid-4">
+          <div class="card followup-card"><div class="fnum">23</div><div class="flabel">Need follow-up</div><span class="ftag chip-red" style="padding:3px 9px;border-radius:20px;">7 overdue</span></div>
+          <div class="card followup-card"><div class="fnum">9</div><div class="flabel">Overdue visits</div><span class="ftag chip-amber" style="padding:3px 9px;border-radius:20px;">Since last week</span></div>
+          <div class="card followup-card"><div class="fnum">14</div><div class="flabel">Upcoming counselling</div><span class="ftag chip-green" style="padding:3px 9px;border-radius:20px;">Scheduled</span></div>
+          <div class="card followup-card"><div class="fnum">31</div><div class="flabel">Call reminders today</div><span class="ftag chip-gray" style="padding:3px 9px;border-radius:20px;">Auto-generated</span></div>
+        </div>
+      </section>
+
+      <!-- ===================== MEMBERS VIEW ===================== -->
+      <section class="view" id="view-members">
+        <div class="page-head">
+          <div><h1>Members</h1><p>3,482 active members across 12 areas</p></div>
+          <div style="display:flex;gap:10px;">
+            <button class="btn btn-secondary">Export</button>
+            <button class="btn btn-primary">+ Add Member</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="search-wrap"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input placeholder="Search members…"></div>
+          <button class="select-chip">Area: All <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Classification <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Governor <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Sort: Newest <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <div class="view-toggle">
+            <button class="active"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
+            <button><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <table>
+            <thead><tr>
+              <th><input type="checkbox"></th><th>Member</th><th>Phone</th><th>Area / Bacenta</th><th>Service</th><th>Governor</th><th>Attendance</th><th>Follow-up</th><th>Classification</th><th></th>
+            </tr></thead>
+            <tbody id="membersTbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <span>Showing 1–8 of 3,482 members</span>
+          <div class="page-btns"><button>‹</button><button class="active">1</button><button>2</button><button>3</button><button>…</button><button>436</button><button>›</button></div>
+        </div>
+      </section>
+
+      <!-- ===================== ATTENDANCE ENTRY VIEW ===================== -->
+      <section class="view" id="view-attendance">
+        <div class="page-head">
+          <div><h1>Attendance Entry</h1><p>Mobile-first entry screen — mark your bacenta in seconds</p></div>
+        </div>
+        <div class="att-shell">
+          <div class="att-head">
+            <h3>Bacenta 7 — River of Life</h3>
+            <p>Sunday Service · 24 Jul 2026</p>
+            <div class="att-progress-pill">
+              <div><b>18 / 26</b><span> marked</span></div>
+              <div style="width:120px;"><div class="bar-track"><div class="bar-fill" style="width:69%"></div></div></div>
+              <span>69%</span>
+            </div>
+          </div>
+          <div class="att-list">
+            <div class="search-wrap att-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input placeholder="Search this bacenta…"></div>
+            <div id="attList"></div>
+          </div>
+          <div class="att-sticky">
+            <button class="btn btn-primary" style="width:100%;">Submit Attendance (18 marked)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== REPORTS VIEW ===================== -->
+      <section class="view" id="view-reports">
+        <div class="page-head">
+          <div><h1>Reports</h1><p>Build, filter and export attendance & growth reports</p></div>
+        </div>
+        <div class="card filter-bar">
+          <button class="select-chip">Date range: This month <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Area: All <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Service <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Ministry <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Governor <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button class="select-chip">Classification <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
+          <div class="report-actions" style="margin-left:auto;">
+            <button class="btn btn-secondary">Print</button>
+            <button class="btn btn-secondary">Export Excel</button>
+            <button class="btn btn-secondary">WhatsApp Summary</button>
+            <button class="btn btn-primary">Download PDF</button>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card panel">
+            <div class="panel-head"><div><h3>Attendance Trend</h3><div class="sub">Filtered result — Jul 2026</div></div></div>
+            <div class="chart-box"><canvas id="chartReport1"></canvas></div>
+          </div>
+          <div class="card panel">
+            <div class="panel-head"><div><h3>Distribution by Classification</h3></div></div>
+            <div class="chart-box"><canvas id="chartReport2"></canvas></div>
+          </div>
+        </div>
+        <div class="card">
+          <table>
+            <thead><tr><th>Date</th><th>Service</th><th>Area</th><th>Expected</th><th>Present</th><th>Absent</th><th>First Timers</th><th>Rate</th></tr></thead>
+            <tbody id="reportTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ===================== CAMPAIGNS VIEW ===================== -->
+      <section class="view" id="view-campaigns">
+        <div class="page-head">
+          <div><h1>Campaigns</h1><p>6 active campaigns across the church</p></div>
+          <button class="btn btn-primary">+ New Campaign</button>
+        </div>
+        <div class="grid-3" id="campaignGrid"></div>
+      </section>
+
+    </main>
+  </div>
+</div>
+</div>
+
+<script>
+/* ================= ICONS ================= */
+const I = {
+  dashboard:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
+  members:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  firstTimer:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 14.5 8.5 21 9l-5 4.5L17.5 20 12 16.5 6.5 20 8 13.5 3 9l6.5-.5Z"/></svg>',
+  attendance:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 12 2 2 4-4"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+  sessions:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>',
+  areas:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 6v16l7-4 8 4 7-4V2l-7 4-8-4Z"/><path d="M8 2v16M16 6v16"/></svg>',
+  services:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 22h20"/><path d="M6 18V9l6-5 6 5v9"/><path d="M10 22v-6h4v6"/></svg>',
+  bacentas:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 14.5 16 10 4 20"/><circle cx="9" cy="9" r="2"/><rect x="3" y="4" width="18" height="16" rx="2"/></svg>',
+  ministries:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21c-4-3-9-6-9-11a5 5 0 0 1 9-3 5 5 0 0 1 9 3c0 5-5 8-9 11Z"/></svg>',
+  leaders:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 14.5 8.5 21 9l-5 4.5L17.5 20 12 16.5 6.5 20 8 13.5 3 9l6.5-.5Z"/></svg>',
+  followup:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.1-8.7A2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.7a2 2 0 0 1-.5 2.1L8 9.7a16 16 0 0 0 6.3 6.3l1.2-1.2a2 2 0 0 1 2.1-.5c.9.3 1.8.5 2.7.6a2 2 0 0 1 1.7 2Z"/></svg>',
+  campaigns:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>',
+  reports:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15h6M9 11h3"/></svg>',
+  imports:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg>',
+  users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/><path d="M17.5 8a3 3 0 1 0-.9-5.9"/></svg>',
+  audit:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>',
+  settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9c.2.6.7 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>'
+};
+function ic(name){ return `<span style="width:17px;height:17px;display:inline-flex">${I[name]}</span>`; }
+
+/* ================= NAV ================= */
+const NAV = [
+  {group:"Overview", items:[
+    {id:"dashboard", label:"Dashboard", icon:"dashboard", view:"view-dashboard"},
+  ]},
+  {group:"People", items:[
+    {id:"members", label:"Members", icon:"members", view:"view-members"},
+    {id:"firsttimers", label:"First Timers", icon:"firstTimer", badge:"12"},
+    {id:"leaders", label:"Leaders", icon:"leaders"},
+  ]},
+  {group:"Gatherings", items:[
+    {id:"attendance", label:"Attendance", icon:"attendance", view:"view-attendance"},
+    {id:"sessions", label:"Attendance Sessions", icon:"sessions"},
+    {id:"areas", label:"Areas", icon:"areas"},
+    {id:"servicespage", label:"Services", icon:"services"},
+    {id:"bacentas", label:"Bacentas", icon:"bacentas"},
+    {id:"ministries", label:"Ministries", icon:"ministries"},
+  ]},
+  {group:"Engagement", items:[
+    {id:"followup", label:"Follow-Up", icon:"followup", badge:"23"},
+    {id:"campaigns", label:"Campaigns", icon:"campaigns", view:"view-campaigns"},
+    {id:"reports", label:"Reports", icon:"reports", view:"view-reports"},
+    {id:"imports", label:"Imports", icon:"imports"},
+  ]},
+  {group:"Administration", items:[
+    {id:"usermgmt", label:"User Management", icon:"users"},
+    {id:"auditlogs", label:"Audit Logs", icon:"audit"},
+    {id:"settings", label:"Settings", icon:"settings"},
+  ]},
+];
+const navScroll = document.getElementById('navScroll');
+NAV.forEach(g=>{
+  const lbl = document.createElement('div'); lbl.className='nav-group-label'; lbl.textContent=g.group; navScroll.appendChild(lbl);
+  g.items.forEach(it=>{
+    const a = document.createElement('a'); a.className='nav-item'+(it.view==='view-dashboard'?' active':''); a.href='#';
+    a.dataset.view = it.view || '';
+    a.innerHTML = `${ic(it.icon)}<span class="label">${it.label}</span>${it.badge?`<span class="badge">${it.badge}</span>`:''}`;
+    a.onclick = (e)=>{ e.preventDefault(); selectNav(a, it.view); };
+    navScroll.appendChild(a);
+  });
+});
+function selectNav(el, viewId){
+  document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
+  el.classList.add('active');
+  if(!viewId) return;
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  document.getElementById(viewId).classList.add('active');
+  document.getElementById('sidebar').classList.remove('mobile-open');
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function toggleSidebar(){
+  const sb = document.getElementById('sidebar');
+  sb.classList.toggle('collapsed');
+  document.getElementById('collapseLabel').textContent = sb.classList.contains('collapsed') ? '' : 'Collapse';
+}
+function enterApp(){
+  document.getElementById('screen-login').style.display='none';
+  document.getElementById('screen-app').classList.add('active');
+  initCharts();
+}
+
+/* ================= KPI CARDS ================= */
+const KPI = [
+  {label:"Total Members", value:"3,482", trend:"+4.2%", up:true, color:"var(--red)", bg:"var(--red-50)", icon:"members", spark:[3,4,3,5,6,5,7,8]},
+  {label:"Attendance This Week", value:"2,910", trend:"+2.8%", up:true, color:"#158244", bg:"var(--success-bg)", icon:"attendance", spark:[6,7,6,8,7,9,8,9]},
+  {label:"First Timers", value:"47", trend:"+18%", up:true, color:"#B4740E", bg:"var(--warning-bg)", icon:"firstTimer", spark:[2,3,2,4,3,5,4,6]},
+  {label:"Absentees", value:"572", trend:"-3.1%", up:false, color:"var(--red)", bg:"var(--red-50)", icon:"followup", spark:[8,7,8,6,7,5,6,5]},
+  {label:"Growth Percentage", value:"6.4%", trend:"+1.1%", up:true, color:"#158244", bg:"var(--success-bg)", icon:"campaigns", spark:[3,4,5,4,6,7,6,8]},
+  {label:"Pending Reports", value:"6", trend:"-2", up:true, color:"var(--muted)", bg:"var(--soft)", icon:"reports", spark:[9,8,7,7,6,5,6,4]},
+];
+const kpiGrid = document.getElementById('kpiGrid');
+KPI.forEach((k,idx)=>{
+  const d = document.createElement('div'); d.className='card kpi-card';
+  d.innerHTML = `
+    <div class="kpi-top">
+      <div>
+        <div class="kpi-label">${k.label}</div>
+        <div class="kpi-value">${k.value}</div>
+      </div>
+      <div class="kpi-icon" style="background:${k.bg};color:${k.color}">${ic(k.icon)}</div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;">
+      <span class="kpi-trend ${k.up?'trend-up':'trend-down'}">${k.up?'▲':'▼'} ${k.trend}</span>
+    </div>
+    <canvas class="spark" id="spark${idx}"></canvas>
+  `;
+  kpiGrid.appendChild(d);
+});
+
+/* ================= SUBMISSION LIST ================= */
+const GOVS = [
+  {name:"Marie A.", area:"Bacenta 3", pct:100, status:"Submitted", chip:"chip-green"},
+  {name:"Jean T.", area:"Bacenta 7", pct:100, status:"Submitted", chip:"chip-green"},
+  {name:"Grace M.", area:"Bacenta 11", pct:60, status:"In progress", chip:"chip-amber"},
+  {name:"Paul K.", area:"Bacenta 2", pct:0, status:"Pending", chip:"chip-red"},
+  {name:"Ruth F.", area:"Bacenta 9", pct:0, status:"Pending", chip:"chip-red"},
+];
+const subList = document.getElementById('submissionList');
+GOVS.forEach(g=>{
+  const initials = g.name.split(' ').map(n=>n[0]).join('');
+  const row = document.createElement('div'); row.className='progress-row';
+  row.innerHTML = `
+    <div class="avatar-sm">${initials}</div>
+    <div class="progress-info">
+      <div class="top-line"><span>${g.name} · ${g.area}</span><span class="pct">${g.pct}%</span></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${g.pct}%;background:${g.pct===100?'var(--success)':g.pct===0?'var(--error)':'var(--warning)'}"></div></div>
+    </div>
+    <span class="status-chip ${g.chip}">${g.status}</span>
+  `;
+  subList.appendChild(row);
+});
+
+/* ================= TIMELINE ================= */
+const TL = [
+  {t:"New member added: Samuel Nkeng", when:"12 minutes ago", icon:"members", color:"var(--red)", bg:"var(--red-50)"},
+  {t:"Bacenta 7 submitted attendance", when:"38 minutes ago", icon:"attendance", color:"#158244", bg:"var(--success-bg)"},
+  {t:"Campaign \"Back to Church Sunday\" created", when:"1 hour ago", icon:"campaigns", color:"#B4740E", bg:"var(--warning-bg)"},
+  {t:"Follow-up completed for Alice B.", when:"2 hours ago", icon:"followup", color:"#158244", bg:"var(--success-bg)"},
+  {t:"Transfer recorded: Bacenta 4 → Bacenta 9", when:"3 hours ago", icon:"bacentas", color:"var(--muted)", bg:"var(--soft)"},
+];
+const tlList = document.getElementById('timelineList');
+TL.forEach(t=>{
+  const row = document.createElement('div'); row.className='timeline-item';
+  row.innerHTML = `<div class="tdot" style="background:${t.bg};color:${t.color}">${ic(t.icon)}</div><div class="tcontent"><p>${t.t}</p><span>${t.when}</span></div>`;
+  tlList.appendChild(row);
+});
+
+/* ================= MEMBERS TABLE ================= */
+const MEMBERS = [
+  {name:"Samuel Nkeng", phone:"+237 677 12 34 56", area:"Area 2 / Bacenta 7", service:"1st Service", gov:"Jean T.", att:"92%", fu:"None", cls:"Worker", clsColor:"#158244", clsBg:"var(--success-bg)"},
+  {name:"Alice Belinga", phone:"+237 699 45 67 12", area:"Area 1 / Bacenta 3", service:"2nd Service", gov:"Marie A.", att:"78%", fu:"Overdue", cls:"New Convert", clsColor:"#B4740E", clsBg:"var(--warning-bg)"},
+  {name:"Peter Etame", phone:"+237 655 33 21 09", area:"Area 4 / Bacenta 11", service:"1st Service", gov:"Grace M.", att:"64%", fu:"Scheduled", cls:"Member", clsColor:"var(--muted)", clsBg:"var(--soft)"},
+  {name:"Ruth Fomba", phone:"+237 690 88 22 41", area:"Area 3 / Bacenta 9", service:"2nd Service", gov:"Ruth F.", att:"100%", fu:"None", cls:"Leader", clsColor:"var(--red-700)", clsBg:"var(--red-50)"},
+  {name:"David Mbarga", phone:"+237 674 11 90 33", area:"Area 2 / Bacenta 2", service:"1st Service", gov:"Paul K.", att:"45%", fu:"Overdue", cls:"Absentee", clsColor:"var(--red-700)", clsBg:"var(--error-bg)"},
+  {name:"Grace Manga", phone:"+237 698 22 55 10", area:"Area 1 / Bacenta 3", service:"2nd Service", gov:"Marie A.", att:"87%", fu:"None", cls:"Worker", clsColor:"#158244", clsBg:"var(--success-bg)"},
+  {name:"Paul Kamga", phone:"+237 677 90 12 88", area:"Area 4 / Bacenta 2", service:"1st Service", gov:"Paul K.", att:"71%", fu:"Scheduled", cls:"Member", clsColor:"var(--muted)", clsBg:"var(--soft)"},
+  {name:"Jean Talla", phone:"+237 655 44 33 22", area:"Area 3 / Bacenta 7", service:"2nd Service", gov:"Jean T.", att:"95%", fu:"None", cls:"Leader", clsColor:"var(--red-700)", clsBg:"var(--red-50)"},
+];
+const mtbody = document.getElementById('membersTbody');
+MEMBERS.forEach(m=>{
+  const initials = m.name.split(' ').map(n=>n[0]).join('');
+  const tr = document.createElement('tr');
+  tr.innerHTML = `
+    <td><input type="checkbox"></td>
+    <td><div class="member-cell"><div class="avatar-sm">${initials}</div><div><b>${m.name}</b><span>ID #MB-${Math.floor(1000+Math.random()*8999)}</span></div></div></td>
+    <td>${m.phone}</td>
+    <td>${m.area}</td>
+    <td>${m.service}</td>
+    <td>${m.gov}</td>
+    <td>${m.att}</td>
+    <td><span class="status-chip ${m.fu==='Overdue'?'chip-red':m.fu==='Scheduled'?'chip-amber':'chip-gray'}">${m.fu}</span></td>
+    <td><span class="badge-class" style="background:${m.clsBg};color:${m.clsColor}">${m.cls}</span></td>
+    <td><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--muted)"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></svg></td>
+  `;
+  mtbody.appendChild(tr);
+});
+
+/* ================= ATTENDANCE ENTRY LIST ================= */
+const ATT_MEMBERS = ["Samuel Nkeng","Alice Belinga","Peter Etame","Ruth Fomba","David Mbarga","Grace Manga"];
+const attList = document.getElementById('attList');
+ATT_MEMBERS.forEach((name,i)=>{
+  const initials = name.split(' ').map(n=>n[0]).join('');
+  const row = document.createElement('div'); row.className='att-row';
+  row.innerHTML = `
+    <div class="avatar-sm">${initials}</div>
+    <div class="info"><b>${name}</b><span>Bacenta 7</span></div>
+    <div class="att-btns">
+      <button class="att-btn present ${i%3!==2?'on':''}" title="Present">✓</button>
+      <button class="att-btn absent ${i%3===2?'on':''}" title="Absent">✕</button>
+      <button class="att-btn first" title="First Timer">★</button>
+    </div>
+  `;
+  row.querySelectorAll('.att-btn').forEach(btn=>{
+    btn.onclick = ()=>{ row.querySelectorAll('.att-btn').forEach(b=>b.classList.remove('on')); btn.classList.add('on'); };
+  });
+  attList.appendChild(row);
+});
+
+/* ================= REPORT TABLE ================= */
+const REPORT_ROWS = [
+  ["21 Jul 2026","1st Service","Area 1", 620, 574, 46, 8, "92.6%"],
+  ["21 Jul 2026","2nd Service","Area 1", 540, 489, 51, 5, "90.6%"],
+  ["21 Jul 2026","1st Service","Area 2", 480, 402, 78, 3, "83.8%"],
+  ["21 Jul 2026","2nd Service","Area 3", 390, 355, 35, 6, "91.0%"],
+  ["14 Jul 2026","1st Service","Area 1", 610, 560, 50, 4, "91.8%"],
+];
+const rtbody = document.getElementById('reportTbody');
+REPORT_ROWS.forEach(r=>{
+  const tr = document.createElement('tr');
+  tr.innerHTML = r.map((c,i)=>`<td>${i===7?`<b style="color:var(--red)">${c}</b>`:c}</td>`).join('');
+  rtbody.appendChild(tr);
+});
+
+/* ================= CAMPAIGNS ================= */
+const CAMPAIGNS = [
+  {name:"Back to Church Sunday", leader:"Pastor Ekim N.", target:1200, current:860, start:"Jul 1", end:"Aug 3", status:"Active", chip:"chip-green"},
+  {name:"Harvest Giving Drive", leader:"Deacon Marie A.", target:5000000, current:3120000, start:"Jun 15", end:"Sep 1", status:"Active", chip:"chip-green", currency:"XAF "},
+  {name:"New Convert Retention", leader:"Grace M.", target:150, current:96, start:"May 1", end:"Jul 31", status:"Ending Soon", chip:"chip-amber"},
+  {name:"Youth Mobilization", leader:"Jean T.", target:400, current:120, start:"Jul 10", end:"Oct 10", status:"Active", chip:"chip-green"},
+  {name:"Bacenta Multiplication", leader:"Paul K.", target:20, current:20, start:"Jan 1", end:"Jun 30", status:"Completed", chip:"chip-gray"},
+  {name:"Christmas Outreach", leader:"Ruth F.", target:2000, current:0, start:"Nov 1", end:"Dec 25", status:"Upcoming", chip:"chip-gray"},
+];
+const cGrid = document.getElementById('campaignGrid');
+CAMPAIGNS.forEach(c=>{
+  const pct = Math.round((c.current/c.target)*100);
+  const col = pct>=100?'var(--success)':pct>50?'var(--red)':'var(--warning)';
+  const d = document.createElement('div'); d.className='card campaign-card';
+  d.innerHTML = `
+    <div class="ctop">
+      <div><h4>${c.name}</h4><div class="meta">${c.start} → ${c.end}</div></div>
+      <span class="status-chip ${c.chip}">${c.status}</span>
+    </div>
+    <div class="ring-wrap">
+      <div class="donut-ring" style="background:conic-gradient(${col} ${pct*3.6}deg, var(--soft) 0deg); color:${col}">
+        <div style="width:40px;height:40px;border-radius:50%;background:var(--card);display:flex;align-items:center;justify-content:center;">${pct}%</div>
+      </div>
+      <div style="font-size:12.5px;">
+        <div><b>${(c.currency||'')}${c.current.toLocaleString()}</b> raised of ${(c.currency||'')}${c.target.toLocaleString()}</div>
+        <div class="text-muted">Responsible: ${c.leader}</div>
+      </div>
+    </div>
+    <div class="campaign-foot"><span>Progress</span><span>${pct}% complete</span></div>
+  `;
+  cGrid.appendChild(d);
+});
+
+/* ================= CHARTS ================= */
+let chartsInited = false;
+function initCharts(){
+  if(chartsInited) return; chartsInited = true;
+  const styles = getComputedStyle(document.documentElement);
+  const red = '#C1121F', ink = styles.getPropertyValue('--ink-2').trim()||'#3F3B39', grid='rgba(120,110,100,.12)';
+  Chart.defaults.font.family = "Inter, sans-serif";
+  Chart.defaults.color = ink;
+
+  KPI.forEach((k,idx)=>{
+    new Chart(document.getElementById('spark'+idx), {
+      type:'line',
+      data:{labels:k.spark.map((_,i)=>i), datasets:[{data:k.spark, borderColor:k.color, borderWidth:2, pointRadius:0, tension:.4, fill:true, backgroundColor:k.bg}]},
+      options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false},tooltip:{enabled:false}}, scales:{x:{display:false},y:{display:false}}}
+    });
+  });
+
+  new Chart(document.getElementById('chartAttendance'), {
+    type:'line',
+    data:{ labels:['Wk1','Wk2','Wk3','Wk4','Wk5','Wk6','Wk7','Wk8'],
+      datasets:[
+        {label:'Present', data:[2400,2510,2600,2450,2700,2680,2850,2910], borderColor:red, backgroundColor:'rgba(193,18,31,.10)', fill:true, tension:.4, pointRadius:0, borderWidth:2.5},
+        {label:'Expected', data:[2800,2800,2850,2850,2900,2900,2950,2950], borderColor:'#C8C2BC', borderDash:[5,5], pointRadius:0, borderWidth:1.6}
+      ]},
+    options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{position:'bottom', labels:{boxWidth:10, usePointStyle:true, pointStyle:'circle'}}}, scales:{y:{grid:{color:grid}, border:{display:false}}, x:{grid:{display:false}, border:{display:false}}}}
+  });
+
+  new Chart(document.getElementById('chartDonut'), {
+    type:'doughnut',
+    data:{ labels:['Area 1','Area 2','Area 3','Area 4','Others'], datasets:[{data:[28,22,19,17,14], backgroundColor:['#C1121F','#E5717B','#F0A3A9','#F5C6CA','#F5F5F5'], borderWidth:2, borderColor:styles.getPropertyValue('--card')}]},
+    options:{responsive:true, maintainAspectRatio:false, cutout:'68%', plugins:{legend:{position:'bottom', labels:{boxWidth:10, usePointStyle:true, pointStyle:'circle'}}}}
+  });
+
+  new Chart(document.getElementById('chartGrowth'), {
+    type:'line',
+    data:{labels:['Feb','Mar','Apr','May','Jun','Jul'], datasets:[{data:[3120,3180,3245,3290,3390,3482], borderColor:'#158244', backgroundColor:'rgba(34,197,94,.12)', fill:true, tension:.4, pointRadius:0, borderWidth:2.5}]},
+    options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:{y:{grid:{color:grid}, border:{display:false}}, x:{grid:{display:false}, border:{display:false}}}}
+  });
+
+  new Chart(document.getElementById('chartService'), {
+    type:'bar',
+    data:{labels:['1st Svc','2nd Svc','Youth','Online'], datasets:[{data:[1420,1180,240,180], backgroundColor:red, borderRadius:6, maxBarThickness:34}]},
+    options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:{y:{grid:{color:grid}, border:{display:false}}, x:{grid:{display:false}, border:{display:false}}}}
+  });
+
+  new Chart(document.getElementById('chartClass'), {
+    type:'doughnut',
+    data:{labels:['Member','Worker','Leader','New Convert'], datasets:[{data:[52,24,10,14], backgroundColor:['#F5F5F5','#22C55E','#C1121F','#F59E0B'], borderWidth:2, borderColor:styles.getPropertyValue('--card')}]},
+    options:{responsive:true, maintainAspectRatio:false, cutout:'62%', plugins:{legend:{position:'bottom', labels:{boxWidth:10, usePointStyle:true, pointStyle:'circle', font:{size:10.5}}}}}
+  });
+
+  new Chart(document.getElementById('chartReport1'), {
+    type:'bar',
+    data:{labels:['Wk1','Wk2','Wk3','Wk4'], datasets:[{label:'Present', data:[1980,2040,2110,2200], backgroundColor:red, borderRadius:6}, {label:'Absent', data:[420,390,360,310], backgroundColor:'#F0DEDF', borderRadius:6}]},
+    options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{position:'bottom', labels:{boxWidth:10, usePointStyle:true, pointStyle:'circle'}}}, scales:{x:{stacked:true, grid:{display:false}, border:{display:false}}, y:{stacked:true, grid:{color:grid}, border:{display:false}}}}
+  });
+
+  new Chart(document.getElementById('chartReport2'), {
+    type:'doughnut',
+    data:{labels:['Member','Worker','Leader','New Convert','Visitor'], datasets:[{data:[45,20,10,15,10], backgroundColor:['#F5F5F5','#22C55E','#C1121F','#F59E0B','#7A746F'], borderWidth:2, borderColor:styles.getPropertyValue('--card')}]},
+    options:{responsive:true, maintainAspectRatio:false, cutout:'62%', plugins:{legend:{position:'bottom', labels:{boxWidth:10, usePointStyle:true, pointStyle:'circle', font:{size:10.5}}}}}
+  });
+}
+</script>
+</body>
+</html>

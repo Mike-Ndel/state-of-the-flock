@@ -1,29 +1,55 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { BacentasService } from './bacentas.service';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 
 function makeFakePrisma(overrides: any = {}) {
-  return {
-    governor: { findUnique: jest.fn().mockResolvedValue({ id: 'gov-noella', areaId: 'area-2' }) },
+  const prisma: any = {
+    governor: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'gov-noella',
+        areaId: 'area-2',
+        isActive: true,
+        area: { isActive: true },
+        service: { isActive: true },
+      }),
+    },
     bacenta: {
       create: jest.fn(async ({ data }: any) => ({ id: `bac-${data.name}-${data.governorId}`, ...data })),
       findUnique: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn(async ({ data }: any) => ({ id: 'bac-A', ...data })),
     },
+    orgEvent: { create: jest.fn(async ({ data }: any) => ({ id: `event-${data.eventType}`, ...data })) },
+    bacentaOrgEvent: { create: jest.fn().mockResolvedValue({}) },
     auditLog: { create: jest.fn().mockResolvedValue({}) },
-    ...overrides,
+    $queryRaw: jest.fn().mockResolvedValue([]),
   };
+  Object.assign(prisma, overrides);
+  prisma.$transaction = jest.fn(async (callback: any) => callback(prisma));
+  return prisma;
 }
 
 describe('BacentasService', () => {
   it('creates two Bacentas named "Damas" under two different Governors without any conflict — the core church rule', async () => {
     const fakePrisma: any = makeFakePrisma();
-    fakePrisma.governor.findUnique.mockResolvedValueOnce({ id: 'gov-noella', areaId: 'area-2' });
+    fakePrisma.governor.findUnique.mockResolvedValueOnce({
+      id: 'gov-noella',
+      areaId: 'area-2',
+      isActive: true,
+      area: { isActive: true },
+      service: { isActive: true },
+    });
     const service = new BacentasService(fakePrisma);
 
     const damasNoella = await service.create({ name: 'Damas', governorId: 'gov-noella' }, 'actor-1');
 
-    fakePrisma.governor.findUnique.mockResolvedValueOnce({ id: 'gov-samuel', areaId: 'area-2' });
+    fakePrisma.governor.findUnique.mockResolvedValueOnce({
+      id: 'gov-samuel',
+      areaId: 'area-2',
+      isActive: true,
+      area: { isActive: true },
+      service: { isActive: true },
+    });
     const damasSamuel = await service.create({ name: 'Damas', governorId: 'gov-samuel' }, 'actor-1');
 
     expect(damasNoella.name).toBe('Damas');
@@ -39,6 +65,70 @@ describe('BacentasService', () => {
     const service = new BacentasService(fakePrisma);
 
     await expect(service.create({ name: 'Damas', governorId: 'does-not-exist' }, 'actor-1')).rejects.toThrow(NotFoundException);
+  });
+
+  it('rejects Bacenta creation under an inactive Governor', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.governor.findUnique.mockResolvedValueOnce({
+      id: 'gov-inactive',
+      isActive: false,
+      area: { isActive: true },
+      service: { isActive: true },
+    });
+    await expect(new BacentasService(fakePrisma).create(
+      { name: 'Damas', governorId: 'gov-inactive' },
+      'actor-1',
+    )).rejects.toThrow(ConflictException);
+  });
+
+  it('records Bacenta rename and Governor reassignment without moving members', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({
+      id: 'bac-A',
+      name: 'Old name',
+      governorId: 'gov-old',
+      isActive: true,
+      governor: { id: 'gov-old', displayName: 'Old Governor' },
+    });
+    fakePrisma.governor.findUnique.mockResolvedValueOnce({
+      id: 'gov-new',
+      displayName: 'New Governor',
+      isActive: true,
+      area: { isActive: true },
+      service: { isActive: true },
+    });
+
+    await new BacentasService(fakePrisma).update('bac-A', {
+      name: 'New name',
+      governorId: 'gov-new',
+    }, 'actor-1');
+
+    expect(fakePrisma.bacenta.update).toHaveBeenCalledWith({
+      where: { id: 'bac-A' },
+      data: { name: 'New name', governorId: 'gov-new' },
+    });
+    expect(fakePrisma.orgEvent.create).toHaveBeenCalledTimes(2);
+    expect(fakePrisma.bacentaOrgEvent.create).toHaveBeenCalledTimes(2);
+    expect(fakePrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'BACENTA_UPDATED', entityId: 'bac-A' }),
+    }));
+    expect(fakePrisma.person?.updateMany).toBeUndefined();
+  });
+
+  it('prevents Bacenta closure while members remain assigned', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({
+      id: 'bac-A',
+      name: 'Bacenta A',
+      governorId: 'gov-A',
+      isActive: true,
+      governor: {},
+      people: [{ id: 'person-1' }],
+      users: [],
+    });
+    await expect(new BacentasService(fakePrisma).deactivate('bac-A', 'actor-1'))
+      .rejects.toThrow(ConflictException);
+    expect(fakePrisma.bacenta.update).not.toHaveBeenCalled();
   });
 
   it('findOneForUser rejects a LEADER trying to fetch a Bacenta that is not theirs (URL/ID tampering defense)', async () => {

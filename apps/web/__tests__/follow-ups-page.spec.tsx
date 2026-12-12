@@ -24,11 +24,14 @@ import FollowUpsPage from '../app/(mobile)/follow-ups/page';
 
 const item = {
   id: 'fu-1', personId: 'p1', type: 'PHONE_CALL', note: 'Check on attendance', completionNote: null,
-  assignedToId: 'u1', assignedTo: { id: 'u1', email: 'leader@example.test', phone: null, role: 'LEADER' },
+  assignedToId: 'u1', assignedTo: { id: 'u1', email: 'leader@example.test', phone: null, role: { name: 'LEADER' } },
   dueDate: '2026-12-10T00:00:00.000Z', completedAt: null, status: 'OPEN',
   person: { id: 'p1', stfCode: 'STF-00001', fullName: 'Member One', phone: null, isFirstTimer: false, bacentaId: 'b1' },
 };
-const assignedUsers = [item.assignedTo, { id: 'u2', email: 'governor@example.test', phone: null, role: 'GOVERNOR' }];
+const assignedUsers = [
+  { id: 'u1', email: 'leader@example.test', phone: null, role: 'LEADER' },
+  { id: 'u2', email: 'governor@example.test', phone: null, role: 'GOVERNOR' },
+];
 
 describe('FollowUpsPage', () => {
   beforeEach(() => {

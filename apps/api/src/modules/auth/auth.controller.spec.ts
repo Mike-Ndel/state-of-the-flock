@@ -10,7 +10,7 @@ describe('AuthController browser and mobile sessions', () => {
   beforeEach(() => {
     auth = {
       login: jest.fn().mockResolvedValue({ accessToken: 'access', refreshToken: 'opaque-refresh', mustChangePassword: false }),
-      refresh: jest.fn().mockResolvedValue({ accessToken: 'renewed' }),
+      refresh: jest.fn().mockResolvedValue({ accessToken: 'renewed', refreshToken: 'rotated-refresh' }),
       logout: jest.fn().mockResolvedValue(undefined),
     };
     controller = new AuthController(auth);
@@ -40,8 +40,12 @@ describe('AuthController browser and mobile sessions', () => {
       ip: '192.0.2.11', headers: { 'user-agent': 'mobile-test' },
     } as any, response)).resolves.toEqual({ accessToken: 'access', refreshToken: 'opaque-refresh', mustChangePassword: false });
     expect(response.cookie).not.toHaveBeenCalled();
-    await expect(controller.refresh('mobile-refresh', { headers: {} } as any, response)).resolves.toEqual({ accessToken: 'renewed' });
+    await expect(controller.refresh('mobile-refresh', { headers: {} } as any, response)).resolves.toEqual({
+      accessToken: 'renewed',
+      refreshToken: 'rotated-refresh',
+    });
     expect(auth.refresh).toHaveBeenCalledWith('mobile-refresh');
+    expect(response.cookie).not.toHaveBeenCalled();
   });
 
   it('requires a trusted origin and matching double-submit CSRF value for cookie refresh', async () => {
@@ -52,6 +56,8 @@ describe('AuthController browser and mobile sessions', () => {
     request.headers['x-csrf-token'] = 'csrf';
     await expect(controller.refresh('', request as any, response)).resolves.toEqual({ accessToken: 'renewed' });
     expect(auth.refresh).toHaveBeenCalledWith('refresh');
+    expect(response.cookie).toHaveBeenCalledWith(REFRESH_COOKIE, 'rotated-refresh', expect.objectContaining({ httpOnly: true }));
+    expect(response.cookie).not.toHaveBeenCalledWith(CSRF_COOKIE, expect.anything(), expect.anything());
   });
 
   it('clears browser cookies when a refresh session has been revoked', async () => {

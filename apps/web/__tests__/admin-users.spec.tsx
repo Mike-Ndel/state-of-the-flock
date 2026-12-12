@@ -43,14 +43,22 @@ jest.mock('@/lib/auth-context', () => ({
 
 /* API client mock */
 const mockListUsers = jest.fn();
+const mockCreateUser = jest.fn();
+const mockDeactivateUser = jest.fn();
+const mockAreasList = jest.fn();
+const mockGovernorsList = jest.fn();
+const mockBacentasList = jest.fn();
 jest.mock('@/lib/api-client', () => ({
   ...jest.requireActual('@/lib/api-client'),
   usersApi: {
     list: (...args: unknown[]) => mockListUsers(...args),
     get: jest.fn(),
-    create: jest.fn(),
-    deactivate: jest.fn(),
+    create: (...args: unknown[]) => mockCreateUser(...args),
+    deactivate: (...args: unknown[]) => mockDeactivateUser(...args),
   },
+  areasApi: { list: (...args: unknown[]) => mockAreasList(...args) },
+  governorsApi: { list: (...args: unknown[]) => mockGovernorsList(...args) },
+  bacentasApi: { list: (...args: unknown[]) => mockBacentasList(...args) },
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status: number, message: string) {
@@ -93,6 +101,14 @@ function makeUser(overrides: Record<string, unknown> = {}) {
 describe('User Management page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAreasList.mockResolvedValue([]);
+    mockGovernorsList.mockResolvedValue([]);
+    mockBacentasList.mockResolvedValue([]);
+    mockCreateUser.mockResolvedValue({
+      user: { id: 'new-user', email: 'provisioned@example.test', phone: null, role: 'LEADER' },
+      temporaryPassword: 'Synthetic-Temporary-Password!',
+    });
+    mockDeactivateUser.mockResolvedValue({ success: true });
     jest.useFakeTimers({ advanceTimers: true });
   });
 
@@ -340,6 +356,41 @@ describe('User Management page', () => {
     await waitFor(() => {
       expect(screen.getByText('leader@flc.org')).toBeInTheDocument();
     });
+  });
+
+  it('provisions a Super Admin and displays its temporary credential once', async () => {
+    jest.useRealTimers();
+    mockListUsers.mockResolvedValue([makeUser()]);
+    render(<UserManagementPage />);
+    await waitFor(() => expect(screen.getByText('leader@flc.org')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: 'Provision account' }));
+    await userEvent.type(screen.getByPlaceholderText('account@example.test'), 'provisioned@example.test');
+    const roleComboboxes = screen.getAllByRole('combobox', { name: 'Role' });
+    const provisionRoleSelect = roleComboboxes.find((element) =>
+      (element as HTMLSelectElement).options[0]?.value === 'SUPER_ADMIN',
+    ) as HTMLSelectElement;
+    await userEvent.selectOptions(provisionRoleSelect, 'SUPER_ADMIN');
+    await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+
+    await waitFor(() => expect(mockCreateUser).toHaveBeenCalledWith('test-token', {
+      email: 'provisioned@example.test',
+      roleName: 'SUPER_ADMIN',
+    }));
+    expect(screen.getByText(/Temporary password:/)).toBeInTheDocument();
+  });
+
+  it('deactivates an active account after confirmation', async () => {
+    jest.useRealTimers();
+    mockListUsers.mockResolvedValue([makeUser()]);
+    render(<UserManagementPage />);
+    await waitFor(() => expect(screen.getByText('leader@flc.org')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(mockDeactivateUser).toHaveBeenCalledWith('test-token', 'user-1'));
+    expect(screen.getByText('Account deactivated and existing sessions revoked.')).toBeInTheDocument();
   });
 });
 

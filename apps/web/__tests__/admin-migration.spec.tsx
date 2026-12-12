@@ -204,6 +204,29 @@ describe('Super Admin migration page', () => {
     await waitFor(() => expect(api.resolveItem).toHaveBeenCalledWith('token', 'batch-1', 'item-1', { resolution: 'APPROVE', notes: 'Verified against source.' }));
   });
 
+  it('represents MERGE with an explicit canonical target record', async () => {
+    const target = {
+      ...item,
+      id: 'item-2',
+      sourceRef: { worksheet: 'Governor A', rowNumber: 9, recordKey: 'Governor A:9' },
+      candidateData: { ...item.candidateData, fullNameNormalized: 'Ama Canonical' },
+    };
+    api.listBatches.mockResolvedValue([batch]);
+    api.getBatch.mockResolvedValue(batch);
+    api.listItems.mockResolvedValue(pageResponse([item, target], 2));
+    api.resolveItem.mockResolvedValue({ ...item, resolution: 'MERGE:Governor A:9' });
+    render(<MigrationPage />);
+    await screen.findAllByText('Ama Example');
+    fireEvent.change(screen.getByLabelText('Canonical merge target'), { target: { value: 'Governor A:9' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Merge into selected record' }));
+    await waitFor(() => expect(api.resolveItem).toHaveBeenCalledWith(
+      'token',
+      'batch-1',
+      'item-1',
+      { resolution: 'MERGE', mergeIntoRecordKey: 'Governor A:9' },
+    ));
+  });
+
   it('requires explicit confirmation before import and reports success', async () => {
     setup(); api.getBatch.mockResolvedValue({ ...batch, eligibleForImportCount: 1 });
     api.approveImport.mockResolvedValue({ createdCount: 1, skippedExistingCount: 0, skippedCount: 0, eligibleCount: 1, rejectedCount: 0, mergedCount: 0, invalidCount: 0, identityConflictCount: 0, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED', invalidItems: [], pendingItems: [] });

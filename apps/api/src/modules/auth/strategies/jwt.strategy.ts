@@ -38,6 +38,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       roleId: user.roleId,
       roleName: user.role.name as AuthenticatedUser['roleName'],
       permissions: user.role.permissions.map((rp: { permission: { key: string } }) => rp.permission.key),
+      mustChangePassword: user.mustChangePassword,
       scope,
     };
   }

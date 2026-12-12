@@ -16,7 +16,7 @@ Include the reviewed source and configuration from these paths/components:
 
 - Root npm workspace: `package.json`, `package-lock.json`, `.gitignore`, and relevant safe example configuration (`.env.example`).
 - API service: `apps/api/package.json`, Nest configuration and TypeScript source under `apps/api/src/`, including authentication and authorization, people, organization, attendance, follow-up, audit, migration and health modules; API unit and PostgreSQL integration tests; and Prisma configuration.
-- Database schema and migrations: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/migration_lock.toml`, and all three migration directories listed below.
+- Database schema and migrations: `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/migration_lock.toml`, and all four migration directories listed below.
 - Web service: `apps/web/package.json`, Next configuration, application pages, components, styles, public logo, API client, auth context, and web tests under `apps/web/`.
 - Workspace packages: `packages/migration-pipeline/` and `packages/shared/`, including their manifests, TypeScript configuration, source and tests.
 - Operations and release evidence: `docs/production-deployment.md`, `docs/staging-deployment.md`, `docs/phase1-legacy-migration-audit.md`, `docs/phase1-acceptance-checklist.md`, this inventory, `render.yaml`, `scripts/audit/phase1_legacy_migration_audit.sql`, and `scripts/db/` backup/restore tooling and tests.
@@ -34,8 +34,11 @@ Apply only after the reviewed release contains the schema and migrations and the
 1. `20260819000000_init`
 2. `20261209120000_add_migration_source_fingerprints`
 3. `20261210120000_add_follow_up_assignment_and_completion_note`
+4. `20261211200000_revoke_legacy_refresh_sessions`
 
-The migration lock identifies PostgreSQL. The later migrations add nullable columns and associated follow-up assignment structures; source inspection shows the current Prisma schema contains the corresponding fields and relations. The three migrations were applied to isolated synthetic PostgreSQL test databases during the preceding integration milestone, not to staging or production. Check migration status against the actual staging database before release. The latter two directories are untracked at review start and must be included in the reviewed release artifact.
+The migration lock identifies PostgreSQL. The later migrations add nullable columns and associated follow-up assignment structures, plus legacy refresh-session revocation; source inspection shows the current Prisma schema contains the corresponding fields and relations. The migrations were applied to isolated synthetic PostgreSQL test databases during the preceding integration milestone, not to staging or production. Check migration status against the actual staging database before release. The latter migrations are untracked at review start and must be included in the reviewed release artifact.
+
+Migration 4 revokes existing refresh sessions and requires affected users to authenticate again. It does not reset passwords or deactivate user accounts.
 
 ## Environment variables
 
@@ -112,12 +115,12 @@ The results below combine the completed PostgreSQL integration milestone reporte
 - Concurrent STF-code generation uses bounded retry for the relevant unique-code conflict. The real PostgreSQL people suite reported above verifies distinct registrations remain persisted.
 - Restore requires an explicit approved destination identity, checks the connected database identity, requires an empty destination and confirmation, and blocks production mode. No restore was executed during this release work.
 - Authentication uses validated production JWT configuration, exact HTTPS web origin, Secure/HttpOnly refresh cookies and CSRF controls. Bootstrap credentials remain a deliberate one-time seed operation, not routine deployment configuration.
-- Three Prisma migrations are required and present in the current working tree: `20260819000000_init`, `20261209120000_add_migration_source_fingerprints`, and `20261210120000_add_follow_up_assignment_and_completion_note`. The latter two are untracked at the current Git baseline and must be included in the reviewed release artifact.
+- Four Prisma migrations are required and present in the current working tree: `20260819000000_init`, `20261209120000_add_migration_source_fingerprints`, `20261210120000_add_follow_up_assignment_and_completion_note`, and `20261211200000_revoke_legacy_refresh_sessions`. Migration 4 revokes existing refresh sessions and requires users to authenticate again; it does not reset passwords or deactivate accounts. The latter migrations are untracked at the current Git baseline and must be included in the reviewed release artifact.
 - `render.yaml` and `docs/staging-deployment.md` describe a separate Frankfurt staging stack using Free services. The database is private by default. Because Free web services do not support pre-deploy commands, an operator must apply `prisma migrate deploy` locally through a temporary, narrowly allow-listed TLS connection; migrations never run at application startup.
 
 ## Remaining staging prerequisites
 
-1. Review all current modified and untracked source, then produce a reviewed revision/artifact that includes the three migrations and the intended Phase 1 code. The current `HEAD` by itself does not contain those uncommitted changes.
+1. Review all current modified and untracked source, then produce a reviewed revision/artifact that includes the four migrations and the intended Phase 1 code. The current `HEAD` by itself does not contain those uncommitted changes.
 2. Connect the repository to Render, review Blueprint resources and current costs, and approve staging-only provisioning. No Render account connection, resource creation, billing or deploy occurred during this task.
 3. Confirm the API and web generated HTTPS URLs; make `WEB_ORIGIN` exactly match the actual web origin before browser auth testing. Confirm trusted proxy behavior and cookie attributes in staging.
 4. Use an approved one-time operator procedure for bootstrap credentials; do not persist bootstrap values in routine service environment or run seed on each deploy.
