@@ -12,6 +12,8 @@ import { isImportEligible } from './eligibility';
 
 const DEFAULT_SOURCE_FILE = process.env.MIGRATION_SOURCE_FILE_PATH ?? '';
 export const MAX_MIGRATION_WORKBOOK_BYTES = 10 * 1024 * 1024;
+const MIGRATION_DRY_RUN_TRANSACTION_TIMEOUT_MS = 60_000;
+const PERSON_REVIEW_ITEM_CHUNK_SIZE = 500;
 
 async function withDiagnosticOperation<T>(operation: string, write: () => Promise<T>): Promise<T> {
   try {
@@ -144,15 +146,18 @@ export class MigrationService {
       const batch: any = await withDiagnosticOperation('migration_batch_create', () =>
         tx.migrationBatch.create({ data: { sourceFile, sourceFingerprint, status: 'AWAITING_REVIEW' } }));
 
-      await withDiagnosticOperation('person_review_items_create_many', () => tx.migrationReviewItem.createMany({
-        data: classifiedRecords.map((r: ClassifiedPersonRecord) => ({
-          batchId: batch.id,
-          recordType: 'PERSON',
-          status: r.status,
-          sourceRef: { worksheet: r.source.worksheet, rowNumber: r.source.rowNumber, recordKey: r.recordKey },
-          candidateData: r as unknown as object,
-        })),
-      }));
+      for (let offset = 0; offset < classifiedRecords.length; offset += PERSON_REVIEW_ITEM_CHUNK_SIZE) {
+        const chunk = classifiedRecords.slice(offset, offset + PERSON_REVIEW_ITEM_CHUNK_SIZE);
+        await withDiagnosticOperation('person_review_items_create_many', () => tx.migrationReviewItem.createMany({
+          data: chunk.map((r: ClassifiedPersonRecord) => ({
+            batchId: batch.id,
+            recordType: 'PERSON',
+            status: r.status,
+            sourceRef: { worksheet: r.source.worksheet, rowNumber: r.source.rowNumber, recordKey: r.recordKey },
+            candidateData: r as unknown as object,
+          })),
+        }));
+      }
 
       await withDiagnosticOperation('bacenta_pair_review_items_create_many', () => tx.migrationReviewItem.createMany({
         data: report.bacentaCandidatePairs.map((p) => ({
@@ -169,7 +174,7 @@ export class MigrationService {
       }));
 
       return { batchId: batch.id, report };
-    });
+    }, { timeout: MIGRATION_DRY_RUN_TRANSACTION_TIMEOUT_MS });
   }
 
   async listBatches() {

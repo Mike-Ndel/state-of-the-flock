@@ -291,6 +291,53 @@ describe('MigrationService', () => {
       expect(prisma.migrationReviewItem.createMany).toHaveBeenCalledTimes(2);
     });
 
+    it('persists a large person review set in chunks within one extended transaction', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const classifiedRecords = Array.from({ length: 1_201 }, (_, index) => personCandidate({
+        source: { worksheet: 'Synthetic', rowNumber: index + 1 },
+        recordKey: `Synthetic:${index + 1}`,
+      }));
+      (runDryRun as jest.Mock).mockReturnValueOnce({
+        report: { sourceFile: 'synthetic.xlsx', generatedAt: new Date(), totalRecordsDiscovered: classifiedRecords.length, countsByStatus: {}, dataConflicts: [], generatedIds: [], bacentaCandidatePairs: [] },
+        classifiedRecords,
+      });
+
+      const result = await service.startDryRunFromUpload({ originalname: 'synthetic.xlsx', buffer: Buffer.from('PK\\u0003\\u0004synthetic') }, 'admin-1');
+
+      expect(result.batchId).toBeDefined();
+      expect(prisma.migrationReviewItem.createMany.mock.calls.map(([args]: any[]) => args.data.length)).toEqual([500, 500, 201, 0]);
+      expect(prisma.__store.items.size).toBe(1_201);
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 60_000 });
+    });
+
+    it('rolls back earlier person chunks if a later chunk fails', async () => {
+      const prisma: any = makeFakePrisma();
+      const originalCreateMany = prisma.migrationReviewItem.createMany;
+      const failure = new Error('second person chunk failed');
+      prisma.migrationReviewItem.createMany = jest.fn(async (args: any) => {
+        if (prisma.migrationReviewItem.createMany.mock.calls.length === 2) throw failure;
+        return originalCreateMany(args);
+      });
+      const classifiedRecords = Array.from({ length: 501 }, (_, index) => personCandidate({
+        source: { worksheet: 'Synthetic', rowNumber: index + 1 },
+        recordKey: `Synthetic:${index + 1}`,
+      }));
+      (runDryRun as jest.Mock).mockReturnValueOnce({
+        report: { sourceFile: 'synthetic.xlsx', generatedAt: new Date(), totalRecordsDiscovered: classifiedRecords.length, countsByStatus: {}, dataConflicts: [], generatedIds: [], bacentaCandidatePairs: [] },
+        classifiedRecords,
+      });
+      const service = new MigrationService(prisma);
+
+      await expect(service.startDryRunFromUpload({ originalname: 'synthetic.xlsx', buffer: Buffer.from('PK\\u0003\\u0004synthetic') }, 'admin-1')).rejects.toBe(failure);
+
+      expect((failure as any).diagnosticOperation).toBe('person_review_items_create_many');
+      expect(prisma.migrationReviewItem.createMany).toHaveBeenCalledTimes(2);
+      expect(prisma.__store.batches.size).toBe(0);
+      expect(prisma.__store.items.size).toBe(0);
+      expect(prisma.__store.auditLogs).toHaveLength(0);
+    });
+
     it.each([
       ['migration_batch_create', 'batch'],
       ['person_review_items_create_many', 'person'],
