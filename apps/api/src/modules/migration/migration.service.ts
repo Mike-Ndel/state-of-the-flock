@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StartDryRunDto } from './dto/start-dry-run.dto';
 import { ResolveReviewItemDto } from './dto/resolve-review-item.dto';
 import { isImportEligible } from './eligibility';
+import { generateNextStfCode } from '../people/person-id';
 
 const DEFAULT_SOURCE_FILE = process.env.MIGRATION_SOURCE_FILE_PATH ?? '';
 export const MAX_MIGRATION_WORKBOOK_BYTES = 10 * 1024 * 1024;
@@ -35,6 +36,7 @@ function safeWorkbookName(originalName: string): string {
 }
 
 function matchesImportedSourceIdentity(existingPerson: any, candidate: any, sourceFingerprint: string | null): boolean {
+  if (!existingPerson) return false;
   const sourceRef = existingPerson.sourceRef;
   const bacenta = existingPerson.bacenta;
   const governor = bacenta?.governor;
@@ -51,7 +53,7 @@ function matchesImportedSourceIdentity(existingPerson: any, candidate: any, sour
     && governor?.service?.name === candidate.serviceLabel;
 }
 
-function validateImportCandidate(item: any, requireCode = true): string[] {
+function validateImportCandidate(item: any): string[] {
   const data = item.candidateData as any;
   const reasons: string[] = [];
   if (!data || typeof data !== 'object' || Array.isArray(data)) return ['Candidate data is missing or invalid.'];
@@ -63,13 +65,6 @@ function validateImportCandidate(item: any, requireCode = true): string[] {
     if (sourceRef?.worksheet !== data.source.worksheet || sourceRef?.rowNumber !== data.source.rowNumber || sourceRef?.recordKey !== data.recordKey) {
       reasons.push('Review item source reference does not match the candidate source row.');
     }
-  }
-
-  if (requireCode) {
-    const stfCode = typeof data.generatedStfCode === 'string' && data.generatedStfCode.trim()
-      ? data.generatedStfCode.trim()
-      : typeof data.stfCodeRaw === 'string' ? data.stfCodeRaw.trim() : '';
-    if (!/^STF-\d{5}$/.test(stfCode)) reasons.push('A valid STF-##### code is required.');
   }
 
   for (const [fieldName, label] of [
@@ -86,6 +81,10 @@ function validateImportCandidate(item: any, requireCode = true): string[] {
 
 async function lockMigrationBatch(tx: any, batchId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM migration_batches WHERE id = ${batchId} FOR UPDATE`;
+}
+
+async function lockMigrationSourceFingerprint(tx: any, sourceFingerprint: string): Promise<void> {
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${sourceFingerprint}), hashtext('stf-migration-source-ref'))`;
 }
 
 @Injectable()
@@ -314,15 +313,17 @@ export class MigrationService {
 
         // Read every review decision after locking the batch. resolveItem uses
         // the same lock, so import and review are serialized per batch.
+        await lockMigrationSourceFingerprint(tx, batch.sourceFingerprint);
         const items = await tx.migrationReviewItem.findMany({ where: { batchId, recordType: 'PERSON' } });
         const eligibleItems = items.filter((item: any) => isImportEligible({ status: item.status, resolution: item.resolution }));
-        const codeCounts = new Map<string, number>();
-        for (const item of eligibleItems) {
+        const sourceRowCounts = new Map<string, number>();
+        for (const item of items) {
+          if (item.recordType !== 'PERSON') continue;
           const data = item.candidateData as any;
-          const code = typeof data?.generatedStfCode === 'string' && data.generatedStfCode.trim()
-            ? data.generatedStfCode.trim()
-            : typeof data?.stfCodeRaw === 'string' ? data.stfCodeRaw.trim() : '';
-          if (code) codeCounts.set(code, (codeCounts.get(code) ?? 0) + 1);
+          if (data?.source && typeof data.source.worksheet === 'string' && Number.isInteger(data.source.rowNumber)) {
+            const sourceKey = JSON.stringify([data.source.worksheet, data.source.rowNumber]);
+            sourceRowCounts.set(sourceKey, (sourceRowCounts.get(sourceKey) ?? 0) + 1);
+          }
         }
 
         const invalidById = new Map<string, { item: any; reasons: string[] }>();
@@ -336,36 +337,45 @@ export class MigrationService {
           }
           pendingMergeById.delete(item.id);
         };
-        const validatedItems: Array<{ item: any; data: any; stfCode: string }> = [];
+        const validatedItems: Array<{ item: any; data: any }> = [];
         for (const item of eligibleItems) {
           const data = item.candidateData as any;
-          const stfCode = typeof data?.generatedStfCode === 'string' && data.generatedStfCode.trim()
-            ? data.generatedStfCode.trim()
-            : typeof data?.stfCodeRaw === 'string' ? data.stfCodeRaw.trim() : '';
           const reasons = validateImportCandidate(item);
-          if (stfCode && (codeCounts.get(stfCode) ?? 0) > 1) reasons.push('This STF code is assigned to multiple eligible records in the same batch.');
+          const sourceKey = data?.source ? JSON.stringify([data.source.worksheet, data.source.rowNumber]) : '';
+          if (sourceKey && (sourceRowCounts.get(sourceKey) ?? 0) > 1) reasons.push('This source row appears more than once in the batch.');
           if (reasons.length) reasons.forEach((reason) => addInvalid(item, reason));
-          else validatedItems.push({ item, data, stfCode });
+          else validatedItems.push({ item, data });
         }
 
         let createdCount = 0;
         let skippedExistingCount = 0;
         const completedItemIds = new Set<string>();
 
-        for (const { item, data, stfCode } of validatedItems) {
-          const existingPerson = await tx.person.findUnique({
-            where: { stfCode },
-            include: { sourceRef: true, bacenta: { include: { governor: { include: { area: true, service: true } } } } },
+        for (const { item, data } of validatedItems) {
+          const existingSourceRefs = await tx.migrationSourceRef.findMany({
+            where: {
+              personId: { not: null },
+              sourceFingerprint: batch.sourceFingerprint,
+              worksheet: data.source.worksheet,
+              rowNumber: data.source.rowNumber,
+            },
           });
-          if (existingPerson) {
+          if (existingSourceRefs.length > 1) {
+            addInvalid(item, 'This workbook source row is linked to multiple existing records; identity is ambiguous.');
+            continue;
+          }
+          if (existingSourceRefs.length === 1) {
+            const existingPerson = existingSourceRefs[0].personId
+              ? await tx.person.findUnique({
+                where: { id: existingSourceRefs[0].personId },
+                include: { sourceRef: true, bacenta: { include: { governor: { include: { area: true, service: true } } } } },
+              })
+              : null;
             if (matchesImportedSourceIdentity(existingPerson, data, batch.sourceFingerprint)) {
               skippedExistingCount++;
               completedItemIds.add(item.id);
             } else {
-              const reason = existingPerson.sourceRef?.sourceFingerprint
-                ? `STF code already belongs to an existing person whose workbook fingerprint, source row, or stored person/organization details do not match ${data.source.worksheet}:${data.source.rowNumber}. Identity was not inferred from name or phone.`
-                : 'STF code already exists, but its migration source has no verified workbook fingerprint. Identity could not be confirmed; no record was skipped or merged.';
-              addInvalid(item, reason);
+              addInvalid(item, `Workbook source row ${data.source.worksheet}:${data.source.rowNumber} already links to a person with different stored details. Identity was not inferred from name or phone.`);
             }
             continue;
           }
@@ -379,17 +389,17 @@ export class MigrationService {
           let bacenta = await tx.bacenta.findFirst({ where: { name: bacentaName, governorId: resolvedGovernor.id } });
           if (!bacenta) bacenta = await tx.bacenta.create({ data: { name: bacentaName, governorId: resolvedGovernor.id } });
 
+          const legacyExcelId = typeof data.stfCodeRaw === 'string' ? data.stfCodeRaw : null;
+          const stfCode = await generateNextStfCode(tx, legacyExcelId);
           const person = await tx.person.create({
             data: { stfCode, fullName: data.fullNameNormalized, phone: data.phoneNormalized, isFirstTimer: data.isFirstTimerRaw === 'First Timer', bacentaId: bacenta.id, status: item.status },
           });
 
           await tx.migrationSourceRef.create({ data: { personId: person.id, worksheet: data.source.worksheet, rowNumber: data.source.rowNumber, sourceFingerprint: batch.sourceFingerprint } });
 
-          if (data.generatedStfCode) {
-            await tx.personIdGenerationLog.create({
-              data: { personId: person.id, sourceWorksheet: data.source.worksheet, sourceBacentaGroup: data.bacentaGroupNormalized ?? '', sourceRowReference: String(data.source.rowNumber), originalIdValue: data.stfCodeRaw ?? '', generatedBy: actorId },
-            });
-          }
+          await tx.personIdGenerationLog.create({
+            data: { personId: person.id, sourceWorksheet: data.source.worksheet, sourceBacentaGroup: data.bacentaGroupNormalized ?? '', sourceRowReference: String(data.source.rowNumber), originalIdValue: data.stfCodeRaw ?? '', generatedBy: actorId },
+          });
 
           createdCount++;
           completedItemIds.add(item.id);
@@ -407,7 +417,12 @@ export class MigrationService {
             addInvalid(sourceItem, 'Only a person item can be finalized as a merged source.');
             continue;
           }
-          const sourceProblems = validateImportCandidate(sourceItem, false);
+          const sourceProblems = validateImportCandidate(sourceItem);
+          const sourceData = sourceItem.candidateData as any;
+          const sourceKey = sourceData?.source ? JSON.stringify([sourceData.source.worksheet, sourceData.source.rowNumber]) : '';
+          if (sourceKey && (sourceRowCounts.get(sourceKey) ?? 0) > 1) {
+            sourceProblems.push('This source row appears more than once in the batch.');
+          }
           if (sourceProblems.length) {
             sourceProblems.forEach((reason) => addInvalid(sourceItem, reason));
             continue;
@@ -474,7 +489,7 @@ export class MigrationService {
           rejectedCount,
           mergedCount,
           invalidCount: invalidById.size,
-          identityConflictCount: Array.from(invalidById.values()).filter(({ reasons }) => reasons.some((reason) => reason.startsWith('STF code already'))).length,
+          identityConflictCount: Array.from(invalidById.values()).filter(({ reasons }) => reasons.some((reason) => reason.startsWith('STF code already') || reason.startsWith('Workbook source row'))).length,
           unresolvedCount,
           completed,
           batchStatus: completed ? 'IMPORTED' : batch.status,

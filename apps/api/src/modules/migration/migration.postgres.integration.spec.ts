@@ -135,6 +135,14 @@ describePostgres('MigrationService PostgreSQL integration', () => {
     return { batch, items };
   }
 
+  function sourceReferenceWhere(batch: any, item: any) {
+    return {
+      sourceFingerprint: batch.sourceFingerprint,
+      worksheet: item.candidateData.source.worksheet,
+      rowNumber: item.candidateData.source.rowNumber,
+    };
+  }
+
   it('serializes two simultaneous imports so only one completes and one person is created', async () => {
     const { batch, items } = await createBatch([{}]);
     const outcomes = await Promise.allSettled([
@@ -148,7 +156,9 @@ describePostgres('MigrationService PostgreSQL integration', () => {
     expect(succeeded[0].value).toMatchObject({ completed: true, batchStatus: 'IMPORTED', createdCount: 1 });
     expect(failed).toHaveLength(1);
     expect(failed[0].reason).toBeInstanceOf(ConflictException);
-    expect(await prisma.person.count({ where: { stfCode: items[0].candidateData.generatedStfCode } })).toBe(1);
+    const importedSource = await prisma.migrationSourceRef.findFirst({ where: sourceReferenceWhere(batch, items[0]), include: { person: true } });
+    expect(importedSource?.person?.stfCode).toMatch(/^STF-\d{5}$/);
+    expect(importedSource?.person?.stfCode).not.toBe(items[0].candidateData.stfCodeRaw);
     expect((await prisma.migrationBatch.findUniqueOrThrow({ where: { id: batch.id } })).status).toBe('IMPORTED');
   });
 
@@ -162,13 +172,13 @@ describePostgres('MigrationService PostgreSQL integration', () => {
     expect(importing.status).toBe('fulfilled');
     if (review.status === 'fulfilled') {
       expect((importing as PromiseFulfilledResult<any>).value).toMatchObject({ createdCount: 0, rejectedCount: 1, completed: true });
-      expect(await prisma.person.count({ where: { stfCode: items[0].candidateData.generatedStfCode } })).toBe(0);
+      expect(await prisma.migrationSourceRef.count({ where: sourceReferenceWhere(batch, items[0]) })).toBe(0);
       expect((await prisma.migrationReviewItem.findUniqueOrThrow({ where: { id: items[0].id } })).resolution).toBe('REJECT');
     } else {
       expect(review.reason).toBeInstanceOf(ConflictException);
       expect((importing as PromiseFulfilledResult<any>).value).toMatchObject({ createdCount: 1, completed: true });
       expect((await prisma.migrationReviewItem.findUniqueOrThrow({ where: { id: items[0].id } })).resolution).toBeNull();
-      expect(await prisma.person.count({ where: { stfCode: items[0].candidateData.generatedStfCode } })).toBe(1);
+      expect(await prisma.migrationSourceRef.count({ where: sourceReferenceWhere(batch, items[0]) })).toBe(1);
     }
     expect((await prisma.migrationBatch.findUniqueOrThrow({ where: { id: batch.id } })).status).toBe('IMPORTED');
   });
@@ -189,8 +199,8 @@ describePostgres('MigrationService PostgreSQL integration', () => {
     expect(importing.status).toBe('fulfilled');
     expect((importing as PromiseFulfilledResult<any>).value).toMatchObject({ completed: true, mergedCount: 1, createdCount: 1 });
     expect((await prisma.migrationReviewItem.findUniqueOrThrow({ where: { id: items[1].id } })).resolution).toBeNull();
-    expect(await prisma.person.count({ where: { stfCode: items[1].candidateData.generatedStfCode } })).toBe(1);
-    expect(await prisma.person.count({ where: { stfCode: items[0].candidateData.generatedStfCode } })).toBe(0);
+    expect(await prisma.migrationSourceRef.count({ where: sourceReferenceWhere(batch, items[1]) })).toBe(1);
+    expect(await prisma.migrationSourceRef.count({ where: sourceReferenceWhere(batch, items[0]) })).toBe(0);
   });
 
   it('rolls back person, source reference, organization rows, and batch completion after a database error', async () => {
@@ -198,7 +208,7 @@ describePostgres('MigrationService PostgreSQL integration', () => {
     const candidate = items[0].candidateData;
     await expect(service.approveAndImport(batch.id, actorId)).rejects.toThrow('intentional migration integration rollback');
 
-    expect(await prisma.person.count({ where: { stfCode: candidate.generatedStfCode } })).toBe(0);
+    expect(await prisma.migrationSourceRef.count({ where: sourceReferenceWhere(batch, items[0]) })).toBe(0);
     expect(await prisma.area.count({ where: { name: candidate.areaLabel } })).toBe(0);
     expect(await prisma.migrationSourceRef.count({ where: { worksheet: candidate.source.worksheet, rowNumber: candidate.source.rowNumber } })).toBe(0);
     expect(await prisma.migrationBatch.findUniqueOrThrow({ where: { id: batch.id } })).toMatchObject({ status: 'AWAITING_REVIEW', completedAt: null });
@@ -213,8 +223,8 @@ describePostgres('MigrationService PostgreSQL integration', () => {
 
     const retry = await service.approveAndImport(batch.id, actorId);
     expect(retry).toMatchObject({ createdCount: 1, skippedExistingCount: 1, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED' });
-    expect(await prisma.person.count({ where: { stfCode: { in: items.map((item) => item.candidateData.generatedStfCode) } } })).toBe(2);
+    expect(await prisma.migrationSourceRef.count({ where: { sourceFingerprint: batch.sourceFingerprint } })).toBe(2);
     await expect(service.approveAndImport(batch.id, actorId)).rejects.toThrow(ConflictException);
-    expect(await prisma.person.count({ where: { stfCode: { in: items.map((item) => item.candidateData.generatedStfCode) } } })).toBe(2);
+    expect(await prisma.migrationSourceRef.count({ where: { sourceFingerprint: batch.sourceFingerprint } })).toBe(2);
   });
 });

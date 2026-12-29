@@ -7,8 +7,7 @@ import { UpdatePersonDto } from './dto/update-person.dto';
 import { AdminPeopleDirectoryQueryDto, FirstTimerSummaryQueryDto } from './dto/admin-people-directory-query.dto';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 import { personWhereForScope, assertInScope } from '../../common/scope/scope.util';
-
-const STF_CODE_PATTERN = /^STF-(\d{5})$/;
+import { generateNextStfCode } from './person-id';
 const ADMIN_DIRECTORY_INCLUDE = {
   bacenta: {
     include: {
@@ -199,21 +198,6 @@ export class PeopleService {
     return `${lines.join('\r\n')}\r\n`;
   }
 
-  private async generateNextStfCode(tx: any): Promise<string> {
-    const latest = await tx.person.findFirst({
-      orderBy: { stfCode: 'desc' },
-      where: { stfCode: { startsWith: 'STF-' } },
-    });
-
-    let nextNumber = 1;
-    if (latest) {
-      const match = latest.stfCode.match(STF_CODE_PATTERN);
-      if (match) nextNumber = parseInt(match[1], 10) + 1;
-    }
-
-    return `STF-${String(nextNumber).padStart(5, '0')}`;
-  }
-
   async create(dto: CreatePersonDto, actorId: string, actor: AuthenticatedUser) {
     const bacenta = await this.prisma.bacenta.findUnique({
       where: { id: dto.bacentaId },
@@ -230,7 +214,7 @@ export class PeopleService {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         return await this.prisma.$transaction(async (tx: any) => {
-          const stfCode = dto.stfCode ?? await this.generateNextStfCode(tx);
+          const stfCode = dto.stfCode ?? await generateNextStfCode(tx);
           const person = await tx.person.create({
             data: {
               fullName: dto.fullName,

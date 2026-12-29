@@ -86,7 +86,9 @@ function makeFakePrisma(overrides: any = {}) {
     },
     person: {
       findUnique: jest.fn(async ({ where }: any) => {
-        const person = store.people.get(where.stfCode);
+        const person = where.id
+          ? Array.from(store.people.values()).find((row) => row.id === where.id)
+          : store.people.get(where.stfCode);
         if (!person) return null;
         const bacenta = store.bacentas.find((row) => row.id === person.bacentaId);
         const governor = store.governors.find((row) => row.id === bacenta?.governorId);
@@ -102,6 +104,9 @@ function makeFakePrisma(overrides: any = {}) {
         store.people.set(person.stfCode, person);
         return person;
       }),
+      findFirst: jest.fn(async () => Array.from(store.people.values())
+        .filter((row) => row.stfCode.startsWith('STF-'))
+        .sort((left, right) => right.stfCode.localeCompare(left.stfCode))[0] ?? null),
     },
     area: {
       upsert: jest.fn(async ({ where, create }: any) => {
@@ -135,12 +140,17 @@ function makeFakePrisma(overrides: any = {}) {
         return bac;
       }),
     },
-    migrationSourceRef: { create: jest.fn(async ({ data }: any) => {
-      store.sourceRefs.push(data);
-      const person = Array.from(store.people.values()).find((row) => row.id === data.personId);
-      if (person) person.sourceRef = { worksheet: data.worksheet, rowNumber: data.rowNumber, sourceFingerprint: data.sourceFingerprint };
-      return data;
-    }) },
+    migrationSourceRef: {
+      findMany: jest.fn(async ({ where }: any) => store.sourceRefs.filter((ref) =>
+        ref.sourceFingerprint === where.sourceFingerprint && ref.worksheet === where.worksheet && ref.rowNumber === where.rowNumber)),
+      create: jest.fn(async ({ data }: any) => {
+        const saved = { id: nextId('source-ref'), ...data };
+        store.sourceRefs.push(saved);
+        const person = Array.from(store.people.values()).find((row) => row.id === data.personId);
+        if (person) person.sourceRef = { worksheet: data.worksheet, rowNumber: data.rowNumber, sourceFingerprint: data.sourceFingerprint };
+        return saved;
+      }),
+    },
     personIdGenerationLog: { create: jest.fn(async ({ data }: any) => { store.idLogs.push(data); return data; }) },
     auditLog: { create: jest.fn(async ({ data }: any) => { store.auditLogs.push(data); return data; }) },
     $queryRaw: jest.fn().mockResolvedValue([]),
@@ -189,6 +199,10 @@ function personCandidate(overrides: any = {}) {
 
 function itemFixture(candidateOverrides: any = {}, itemOverrides: any = {}) {
   const candidate = personCandidate(candidateOverrides);
+  if (!Object.prototype.hasOwnProperty.call(candidateOverrides, 'source')) {
+    const legacyId = typeof candidate.stfCodeRaw === 'string' ? candidate.stfCodeRaw.match(/^STF-(\d{5})$/) : null;
+    if (legacyId) candidate.source = { worksheet: 'Ps Marcel', rowNumber: Number(legacyId[1]) + 1 };
+  }
   return {
     batchId: 'batch-1',
     recordType: 'PERSON',
@@ -380,7 +394,7 @@ describe('MigrationService', () => {
       const imported = await service.approveAndImport(dryRun.batchId, 'admin-1');
 
       expect(imported).toMatchObject({ createdCount: 1, completed: true, batchStatus: 'IMPORTED' });
-      expect(prisma.__store.people.has('STF-94001')).toBe(true);
+      expect((Array.from(prisma.__store.people.values())[0] as any).stfCode).toBe('STF-00001');
       expect((await service.getBatch(dryRun.batchId)).sourceFile).toBe('approved-source.xlsx');
     });
 
@@ -413,8 +427,7 @@ describe('MigrationService', () => {
       const imported = await service.approveAndImport(dryRun.batchId, 'admin-1');
 
       expect(imported).toMatchObject({ createdCount: 2, completed: true, batchStatus: 'IMPORTED' });
-      expect(prisma.__store.people.has('STF-94011')).toBe(true);
-      expect(prisma.__store.people.has('STF-94012')).toBe(true);
+      expect(Array.from(prisma.__store.people.keys())).toEqual(['STF-00001', 'STF-00002']);
     });
   });
 
@@ -620,8 +633,8 @@ describe('MigrationService', () => {
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result).toMatchObject({ createdCount: 1, eligibleCount: 1 });
-      expect(prisma.__store.people.has('STF-30011')).toBe(false);
-      expect(prisma.__store.people.has('STF-30012')).toBe(true);
+      expect(Array.from(prisma.__store.people.keys())).toEqual(['STF-00001']);
+      expect(prisma.__store.idLogs[0].originalIdValue).toBe('STF-30012');
     });
 
     it('does NOT import a DUPLICATE_CANDIDATE (e.g. the Camp Sonel name-collision pattern) unless explicitly resolved', async () => {
@@ -657,8 +670,8 @@ describe('MigrationService', () => {
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result.createdCount).toBe(1);
-      expect(fakePrisma.__store.people.has('STF-30001')).toBe(true);
-      expect(fakePrisma.__store.people.has('STF-30002')).toBe(false);
+      expect(Array.from(fakePrisma.__store.people.keys())).toEqual(['STF-00001']);
+      expect(fakePrisma.__store.idLogs[0].originalIdValue).toBe('STF-30001');
     });
   });
 
@@ -687,34 +700,44 @@ describe('MigrationService', () => {
       expect(result.createdCount).toBe(1);
       expect(result).toMatchObject({ completed: true, batchStatus: 'IMPORTED', unresolvedCount: 0, invalidCount: 0 });
       expect((await fakePrisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('IMPORTED');
-      expect(fakePrisma.__store.people.has('STF-04146')).toBe(true);
+      expect(fakePrisma.__store.people.has('STF-00001')).toBe(true);
+      expect(fakePrisma.__store.people.get('STF-00001').stfCode).not.toBe('STF-04146');
       expect(fakePrisma.__store.idLogs).toHaveLength(1);
       expect(fakePrisma.__store.idLogs[0]).toMatchObject({ originalIdValue: 'null' });
     });
   });
 
   describe('approveAndImport — idempotent re-run', () => {
-    it('skips a Person that already exists (matched by stfCode) rather than creating a duplicate', async () => {
+    it('preserves a pre-existing STF ID collision and allocates a different ID for the new source row', async () => {
       const fakePrisma: any = makeFakePrisma();
       const service = new MigrationService(fakePrisma);
       const batch = await fakePrisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
       const candidate = personCandidate({ stfCodeRaw: 'STF-50001' });
-      fakePrisma.__store.people.set('STF-50001', existingPersonFromCandidate(candidate));
+      const existing = { ...existingPersonFromCandidate(candidate), fullName: 'Existing STF Person', id: 'existing-person' };
+      fakePrisma.__store.people.set('STF-50001', existing);
 
       await fakePrisma.migrationReviewItem.createMany({ data: [itemFixture({ ...candidate, status: 'MIGRATION_READY' }, { batchId: batch.id })] });
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
-      expect(result.createdCount).toBe(0);
-      expect(result.skippedExistingCount).toBe(1);
-      expect(result).toMatchObject({ skippedCount: 1, completed: true, batchStatus: 'IMPORTED', unresolvedCount: 0 });
+      expect(result).toMatchObject({ createdCount: 1, skippedExistingCount: 0, completed: true, batchStatus: 'IMPORTED', unresolvedCount: 0 });
+      expect(fakePrisma.__store.people.get('STF-50001')).toMatchObject({ id: 'existing-person', fullName: 'Existing STF Person' });
+      expect(fakePrisma.__store.people.has('STF-50002')).toBe(true);
+      expect(fakePrisma.__store.idLogs[0]).toMatchObject({ originalIdValue: 'STF-50001' });
+      expect(fakePrisma.__store.sourceRefs[0]).toMatchObject({
+        personId: fakePrisma.__store.people.get('STF-50002').id,
+        worksheet: candidate.source.worksheet,
+        rowNumber: candidate.source.rowNumber,
+        sourceFingerprint: batch.sourceFingerprint,
+      });
     });
 
-    it('recognizes an existing STF code as the same historical person only when its migration source row matches', async () => {
+    it('recognizes a previously imported source row by fingerprint and row reference on retry', async () => {
       const prisma: any = makeFakePrisma();
       const service = new MigrationService(prisma);
       const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
       const candidate = personCandidate({ stfCodeRaw: 'STF-50011' });
       prisma.__store.people.set('STF-50011', existingPersonFromCandidate(candidate, 'same-person'));
+      prisma.__store.sourceRefs.push({ personId: 'same-person', worksheet: candidate.source.worksheet, rowNumber: candidate.source.rowNumber, sourceFingerprint: batch.sourceFingerprint });
       await prisma.migrationReviewItem.createMany({ data: [itemFixture(candidate, { batchId: batch.id })] });
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
@@ -723,7 +746,7 @@ describe('MigrationService', () => {
       expect(prisma.__store.people.get('STF-50011').id).toBe('same-person');
     });
 
-    it('flags an STF code belonging to a different historical row instead of treating it as an idempotent match', async () => {
+    it('does not treat a different historical source row as a retry match', async () => {
       const prisma: any = makeFakePrisma();
       const service = new MigrationService(prisma);
       const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
@@ -736,15 +759,12 @@ describe('MigrationService', () => {
       await prisma.migrationReviewItem.createMany({ data: [itemFixture({ stfCodeRaw: 'STF-50012' }, { batchId: batch.id })] });
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
-      const [reviewItem] = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
-      expect(result).toMatchObject({ createdCount: 0, skippedExistingCount: 0, invalidCount: 1, identityConflictCount: 1, unresolvedCount: 1, completed: false, batchStatus: 'AWAITING_REVIEW' });
-      expect(result.invalidItems[0].reasons[0]).toContain('Identity was not inferred from name or phone.');
-      expect(reviewItem.conflictNotes).toContain('Import blocked: STF code already belongs to an existing person');
+      expect(result).toMatchObject({ createdCount: 1, skippedExistingCount: 0, invalidCount: 0, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED' });
       expect(prisma.__store.people.get('STF-50012').id).toBe('different-person');
-      expect((await prisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('AWAITING_REVIEW');
+      expect(prisma.__store.people.has('STF-50013')).toBe(true);
     });
 
-    it('leaves an STF collision unresolved when the existing person has no migration source reference', async () => {
+    it('allocates around an STF collision even when the existing person has no migration source reference', async () => {
       const prisma: any = makeFakePrisma();
       const service = new MigrationService(prisma);
       const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
@@ -752,9 +772,9 @@ describe('MigrationService', () => {
       await prisma.migrationReviewItem.createMany({ data: [itemFixture({ stfCodeRaw: 'STF-50013' }, { batchId: batch.id })] });
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
-      expect(result).toMatchObject({ skippedExistingCount: 0, identityConflictCount: 1, unresolvedCount: 1, completed: false });
-      expect(result.invalidItems[0].reasons[0]).toContain('no verified workbook fingerprint');
+      expect(result).toMatchObject({ createdCount: 1, skippedExistingCount: 0, unresolvedCount: 0, completed: true });
       expect(prisma.__store.people.get('STF-50013').id).toBe('unknown-person');
+      expect(prisma.__store.people.has('STF-50014')).toBe(true);
     });
   });
 
@@ -858,8 +878,8 @@ describe('MigrationService', () => {
       const service = new MigrationService(prisma);
       const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
       await prisma.migrationReviewItem.createMany({ data: [
-        itemFixture({ recordKey: 'source-row', status: 'DUPLICATE_CANDIDATE' }, { batchId: batch.id, resolution: 'MERGE:target-row' }),
-        itemFixture({ recordKey: 'target-row', status: 'NEEDS_REVIEW' }, { batchId: batch.id, resolution: 'REJECT' }),
+        itemFixture({ recordKey: 'source-row', source: { worksheet: 'Governor A', rowNumber: 20 }, status: 'DUPLICATE_CANDIDATE' }, { batchId: batch.id, resolution: 'MERGE:target-row' }),
+        itemFixture({ recordKey: 'target-row', source: { worksheet: 'Governor A', rowNumber: 21 }, status: 'NEEDS_REVIEW' }, { batchId: batch.id, resolution: 'REJECT' }),
       ] });
       const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result).toMatchObject({ completed: false, unresolvedCount: 1, mergedCount: 0, rejectedCount: 1, batchStatus: 'AWAITING_REVIEW' });
@@ -901,27 +921,23 @@ describe('MigrationService', () => {
       const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result.createdCount).toBe(1);
       expect(result).toMatchObject({ completed: false, batchStatus: 'AWAITING_REVIEW', unresolvedCount: 1 });
-      expect(fakePrisma.__store.people.has('STF-80001')).toBe(true);
-      expect(fakePrisma.__store.people.has('STF-80002')).toBe(false);
+      expect(fakePrisma.__store.people.has('STF-00001')).toBe(true);
+      expect(fakePrisma.__store.people.has('STF-80001')).toBe(false);
     });
 
-    it('does not silently skip an eligible record with a missing or malformed STF code', async () => {
+    it('generates new STF IDs for eligible rows with missing or malformed legacy Excel IDs', async () => {
       const prisma: any = makeFakePrisma();
       const service = new MigrationService(prisma);
       const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
       await prisma.migrationReviewItem.createMany({ data: [
-        itemFixture({ stfCodeRaw: null, status: 'MIGRATION_READY' }, { batchId: batch.id }),
-        itemFixture({ stfCodeRaw: 'STF-123', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: null, source: { worksheet: 'Governor A', rowNumber: 8 }, status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-123', source: { worksheet: 'Governor A', rowNumber: 9 }, status: 'MIGRATION_READY' }, { batchId: batch.id }),
       ] });
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
-      const savedItems = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
-      expect(result).toMatchObject({ createdCount: 0, eligibleCount: 2, invalidCount: 2, unresolvedCount: 2, completed: false, batchStatus: 'AWAITING_REVIEW' });
-      expect(result.invalidItems).toHaveLength(2);
-      expect(result.invalidItems[0].reasons).toContain('A valid STF-##### code is required.');
-      expect(savedItems.every((row: any) => row.conflictNotes.includes('Import blocked:'))).toBe(true);
-      expect(prisma.__store.people.size).toBe(0);
-      expect((await prisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('AWAITING_REVIEW');
+      expect(result).toMatchObject({ createdCount: 2, eligibleCount: 2, invalidCount: 0, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED' });
+      expect(Array.from(prisma.__store.people.keys())).toEqual(['STF-00001', 'STF-00002']);
+      expect(prisma.__store.idLogs.map((entry: any) => entry.originalIdValue)).toEqual(['', 'STF-123']);
     });
 
     it('reports a missing source record and keeps the batch reviewable', async () => {
@@ -952,21 +968,36 @@ describe('MigrationService', () => {
       expect(result).toMatchObject({ createdCount: 2, rejectedCount: 1, mergedCount: 1, skippedCount: 2, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED' });
       expect(prisma.__store.people.has('STF-91002')).toBe(false);
       expect(prisma.__store.people.has('STF-91003')).toBe(false);
-      expect(prisma.__store.people.has('STF-91004')).toBe(true);
+      expect(prisma.__store.people.size).toBe(2);
       expect((await prisma.migrationBatch.findUnique({ where: { id: batch.id } })).status).toBe('IMPORTED');
     });
 
-    it('keeps both eligible rows unresolved when duplicate STF codes occur within the batch', async () => {
+    it('allocates different STF IDs when legacy Excel IDs repeat on distinct source rows', async () => {
       const prisma: any = makeFakePrisma();
       const service = new MigrationService(prisma);
       const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
       await prisma.migrationReviewItem.createMany({ data: [
-        itemFixture({ stfCodeRaw: 'STF-92001', status: 'MIGRATION_READY' }, { batchId: batch.id }),
-        itemFixture({ stfCodeRaw: 'STF-92001', status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-92001', source: { worksheet: 'Governor A', rowNumber: 4 }, status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-92001', source: { worksheet: 'Governor A', rowNumber: 5 }, status: 'MIGRATION_READY' }, { batchId: batch.id }),
       ] });
 
       const result = await service.approveAndImport(batch.id, 'admin-1');
+      expect(result).toMatchObject({ createdCount: 2, invalidCount: 0, unresolvedCount: 0, completed: true });
+      expect(Array.from(prisma.__store.people.keys())).toEqual(['STF-00001', 'STF-00002']);
+      expect(prisma.__store.idLogs.map((entry: any) => entry.originalIdValue)).toEqual(['STF-92001', 'STF-92001']);
+    });
+
+    it('blocks duplicated workbook source rows before creating either person', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const batch = await prisma.migrationBatch.create({ data: { sourceFile: 'x', status: 'AWAITING_REVIEW' } });
+      await prisma.migrationReviewItem.createMany({ data: [
+        itemFixture({ stfCodeRaw: 'STF-92011', recordKey: 'duplicate-a', source: { worksheet: 'Governor A', rowNumber: 44 }, status: 'MIGRATION_READY' }, { batchId: batch.id }),
+        itemFixture({ stfCodeRaw: 'STF-92012', recordKey: 'duplicate-b', source: { worksheet: 'Governor A', rowNumber: 44 }, status: 'MIGRATION_READY' }, { batchId: batch.id }),
+      ] });
+      const result = await service.approveAndImport(batch.id, 'admin-1');
       expect(result).toMatchObject({ createdCount: 0, invalidCount: 2, unresolvedCount: 2, completed: false });
+      expect(result.invalidItems.every((item: any) => item.reasons.includes('This source row appears more than once in the batch.'))).toBe(true);
       expect(prisma.__store.people.size).toBe(0);
     });
 
@@ -980,10 +1011,10 @@ describe('MigrationService', () => {
       ] });
 
       const first = await service.approveAndImport(batch.id, 'admin-1');
-      const firstImported = await prisma.person.findUnique({ where: { stfCode: 'STF-93001' } });
+      const firstImported = await prisma.person.findUnique({ where: { stfCode: 'STF-00001' } });
       expect(firstImported).toMatchObject({
         fullName: 'Test Person', phone: null, isFirstTimer: false,
-        sourceRef: { worksheet: 'Ps Marcel', rowNumber: 4 },
+        sourceRef: { worksheet: 'Ps Marcel', rowNumber: 93002 },
         bacenta: { name: 'Camp Sonel', governor: { displayName: 'Ps Marcel', area: { name: 'Area 1' }, service: { name: 'JES' } } },
       });
       const [, unresolved] = await prisma.migrationReviewItem.findMany({ where: { batchId: batch.id } });
@@ -994,8 +1025,8 @@ describe('MigrationService', () => {
       expect(second.invalidItems).toEqual([]);
       expect(second).toMatchObject({ createdCount: 1, skippedExistingCount: 1, completed: true, batchStatus: 'IMPORTED', unresolvedCount: 0 });
       expect(prisma.__store.people.size).toBe(2);
-      expect(prisma.__store.people.has('STF-93001')).toBe(true);
-      expect(prisma.__store.people.has('STF-93002')).toBe(true);
+      expect(prisma.__store.people.has('STF-00001')).toBe(true);
+      expect(prisma.__store.people.has('STF-00002')).toBe(true);
     });
   });
 });
