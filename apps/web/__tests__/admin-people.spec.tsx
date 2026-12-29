@@ -114,6 +114,63 @@ describe('Super Admin people pages', () => {
     expect(await screen.findByText(/STF-00002/)).toBeInTheDocument();
   });
 
+  it('filters Bacenta options by Governor, clears an invalid Bacenta, and restores scoped options when Governor is cleared', async () => {
+    const user = userEvent.setup();
+    mockListGovernors.mockResolvedValue([
+      { id: 'gov-1', displayName: 'Governor One', areaId: 'area-1', serviceId: 'service-1' },
+      { id: 'gov-2', displayName: 'Governor Two', areaId: 'area-1', serviceId: 'service-1' },
+    ]);
+    mockListBacentas.mockResolvedValue([
+      { id: 'bac-1', name: 'Hope Bacenta', governorId: 'gov-1', governor: { id: 'gov-1', displayName: 'Governor One' } },
+      { id: 'bac-2', name: 'Peace Bacenta', governorId: 'gov-2', governor: { id: 'gov-2', displayName: 'Governor Two' } },
+    ]);
+    render(<AdminPeopleDirectory />);
+    await screen.findByText('A Member');
+    const governor = screen.getByLabelText('Governor');
+    const bacenta = screen.getByLabelText('Bacenta');
+
+    await user.selectOptions(governor, 'gov-1');
+    await waitFor(() => expect(mockAdminDirectory).toHaveBeenLastCalledWith('test-token', expect.objectContaining({ governorId: 'gov-1', bacentaId: undefined })));
+    expect(within(bacenta).getByRole('option', { name: /Hope Bacenta/ })).toBeInTheDocument();
+    expect(within(bacenta).queryByRole('option', { name: /Peace Bacenta/ })).not.toBeInTheDocument();
+
+    await user.selectOptions(bacenta, 'bac-1');
+    await waitFor(() => expect(mockAdminDirectory).toHaveBeenLastCalledWith('test-token', expect.objectContaining({ governorId: 'gov-1', bacentaId: 'bac-1' })));
+    await user.selectOptions(governor, 'gov-2');
+
+    expect(bacenta).toHaveValue('');
+    expect(within(bacenta).getByRole('option', { name: /Peace Bacenta/ })).toBeInTheDocument();
+    expect(within(bacenta).queryByRole('option', { name: /Hope Bacenta/ })).not.toBeInTheDocument();
+    await waitFor(() => expect(mockAdminDirectory).toHaveBeenLastCalledWith('test-token', expect.objectContaining({ governorId: 'gov-2', bacentaId: undefined })));
+
+    await user.selectOptions(governor, '');
+    expect(within(bacenta).getByRole('option', { name: /Hope Bacenta/ })).toBeInTheDocument();
+    expect(within(bacenta).getByRole('option', { name: /Peace Bacenta/ })).toBeInTheDocument();
+    await waitFor(() => expect(mockAdminDirectory).toHaveBeenLastCalledWith('test-token', expect.objectContaining({ governorId: undefined, bacentaId: undefined })));
+  });
+
+  it('shows loading and hides prior members immediately while refreshing changed filters', async () => {
+    const user = userEvent.setup();
+    let resolveNext!: (value: ReturnType<typeof directory>) => void;
+    mockListGovernors.mockResolvedValue([
+      { id: 'gov-1', displayName: 'Governor One', areaId: 'area-1', serviceId: 'service-1' },
+    ]);
+    mockListBacentas.mockResolvedValue([{ id: 'bac-1', name: 'Hope Bacenta', governorId: 'gov-1' }]);
+    mockAdminDirectory
+      .mockResolvedValueOnce(directory())
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }));
+    render(<AdminPeopleDirectory />);
+    expect(await screen.findByText('A Member')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Governor'), 'gov-1');
+
+    expect(await screen.findByText('Loading members…')).toBeInTheDocument();
+    expect(screen.queryByText('A Member')).not.toBeInTheDocument();
+    resolveNext(directory([{ ...person, id: 'person-2', fullName: 'Filtered Member' }]));
+    expect(await screen.findByText('Filtered Member')).toBeInTheDocument();
+    expect(screen.queryByText('A Member')).not.toBeInTheDocument();
+  });
+
   it('loads First Timer metrics and creates a follow-up with the selected eligible assignee', async () => {
     const user = userEvent.setup();
     mockFirstTimerSummary

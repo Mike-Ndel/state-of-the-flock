@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Download, Plus, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
@@ -87,6 +87,8 @@ function displayContact(assignee: FollowUpAssignee): string {
 export function AdminPeopleDirectory({ firstTimersOnly = false }: { firstTimersOnly?: boolean }) {
   const { accessToken, profile } = useAuth();
   const [people, setPeople] = useState<Person[]>([]);
+  const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
+  const peopleRequestId = useRef(0);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -182,28 +184,38 @@ export function AdminPeopleDirectory({ firstTimersOnly = false }: { firstTimersO
     page,
     pageSize,
   }), [debouncedSearch, firstTimersOnly, firstTimerFilter, areaId, governorId, bacentaId, dateFrom, dateTo, sort, page, pageSize]);
+  const filterKey = JSON.stringify(filters);
+  const resultsLoading = loading || loadedFilterKey !== filterKey;
+  const governorBacentas = useMemo(
+    () => governorId ? bacentas.filter((bacenta) => bacenta.governorId === governorId) : bacentas,
+    [bacentas, governorId],
+  );
 
   const loadPeople = useCallback(async () => {
     if (!accessToken) return;
+    const requestId = ++peopleRequestId.current;
+    const requestedFilterKey = JSON.stringify(filters);
     setLoading(true);
     setError(null);
     try {
       const result = await peopleApi.adminDirectory(accessToken, filters);
+      if (requestId !== peopleRequestId.current) return;
       setPeople(result.items);
       setTotal(result.total);
       setPage(result.page);
       setPageSize(result.pageSize);
       setSelectedIds(new Set());
+      setLoadedFilterKey(requestedFilterKey);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not load the people directory.');
+      if (requestId === peopleRequestId.current) setError(err instanceof ApiError ? err.message : 'Could not load the people directory.');
     } finally {
-      setLoading(false);
+      if (requestId === peopleRequestId.current) setLoading(false);
     }
   }, [accessToken, filters]);
 
   useEffect(() => {
-    const timer = setTimeout(() => { void loadPeople(); }, 200);
-    return () => clearTimeout(timer);
+    void loadPeople();
+    return () => { peopleRequestId.current += 1; };
   }, [loadPeople, refreshKey]);
 
   useEffect(() => {
@@ -254,6 +266,15 @@ export function AdminPeopleDirectory({ firstTimersOnly = false }: { firstTimersO
 
   function resetPage() {
     setPage(1);
+  }
+
+  function changeGovernor(nextGovernorId: string) {
+    setGovernorId(nextGovernorId);
+    const selectedBacenta = bacentas.find((bacenta) => bacenta.id === bacentaId);
+    if (bacentaId && (!selectedBacenta || (nextGovernorId && selectedBacenta.governorId !== nextGovernorId))) {
+      setBacentaId('');
+    }
+    resetPage();
   }
 
   function resetFilters() {
@@ -398,11 +419,11 @@ export function AdminPeopleDirectory({ firstTimersOnly = false }: { firstTimersO
           <h1 className="mt-1 text-[26px] font-semibold tracking-tight text-text-primary" style={{ fontFamily: 'Georgia, serif' }}>{title}</h1>
           <p className="mt-1 text-sm text-text-secondary">
             {firstTimersOnly ? 'Follow and support people marked as First Timers.' : 'Search and manage people records across the organization.'}
-            {!firstTimersOnly && !loading && <span className="ml-2 font-medium text-text-primary">{total.toLocaleString()} {total === 1 ? 'person' : 'people'}</span>}
+            {!firstTimersOnly && !resultsLoading && <span className="ml-2 font-medium text-text-primary">{total.toLocaleString()} {total === 1 ? 'person' : 'people'}</span>}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" onClick={() => void exportCsv()} disabled={exporting || loading}>
+          <Button type="button" variant="outline" onClick={() => void exportCsv()} disabled={exporting || resultsLoading}>
             <Download size={16} className="mr-2" />{exporting ? 'Preparing CSV…' : 'Export CSV'}
           </Button>
           {firstTimersOnly && <Link href="/follow-ups" className="inline-flex min-h-11 items-center justify-center rounded-sm border border-border bg-white px-4 py-2 text-sm font-medium text-text-primary hover:bg-bg-subtle">Manage Follow-Ups</Link>}
@@ -441,8 +462,8 @@ export function AdminPeopleDirectory({ firstTimersOnly = false }: { firstTimersO
             </div>
           </label>
           <Select label="Area" value={areaId} onChange={(event) => { setAreaId(event.target.value); resetPage(); }} placeholder="All areas" options={areas.map((area) => ({ value: area.id, label: area.name }))} />
-          <Select label="Governor" value={governorId} onChange={(event) => { setGovernorId(event.target.value); resetPage(); }} placeholder="All governors" options={governors.map((governor) => ({ value: governor.id, label: governor.displayName }))} />
-          <Select label="Bacenta" value={bacentaId} onChange={(event) => { setBacentaId(event.target.value); resetPage(); }} placeholder="All Bacentas" options={bacentas.map((bacenta) => ({ value: bacenta.id, label: bacentaLabel(bacenta) }))} />
+          <Select label="Governor" value={governorId} onChange={(event) => changeGovernor(event.target.value)} placeholder="All governors" options={governors.map((governor) => ({ value: governor.id, label: governor.displayName }))} />
+          <Select label="Bacenta" value={bacentaId} onChange={(event) => { setBacentaId(event.target.value); resetPage(); }} placeholder="All Bacentas" options={governorBacentas.map((bacenta) => ({ value: bacenta.id, label: bacentaLabel(bacenta) }))} />
           {!firstTimersOnly && <Select label="First Timer" value={firstTimerFilter} onChange={(event) => { setFirstTimerFilter(event.target.value); resetPage(); }} options={[
             { value: '', label: 'All people' },
             { value: 'true', label: 'First Timers' },
@@ -470,11 +491,11 @@ export function AdminPeopleDirectory({ firstTimersOnly = false }: { firstTimersO
         {selectedIds.size > 0 && <p role="status" className="mt-3 text-xs text-text-secondary">{selectedIds.size} people selected on the current result set.</p>}
       </Card>
 
-      {loading && <LoadingState label={`Loading ${title.toLowerCase()}…`} />}
-      {!loading && error && <StateMessage tone="error" title={`Could not load ${title.toLowerCase()}`} description={error} action={<button type="button" onClick={() => void loadPeople()} className="text-sm font-semibold text-primary">Try again</button>} />}
-      {!loading && !error && people.length === 0 && <StateMessage title={`No ${title.toLowerCase()} found`} description={debouncedSearch || areaId || governorId || bacentaId ? 'Try adjusting the search or filters.' : firstTimersOnly ? 'No people are currently marked as First Timers.' : 'No people records are available.'} />}
+      {resultsLoading && <LoadingState label={`Loading ${title.toLowerCase()}…`} />}
+      {!resultsLoading && error && <StateMessage tone="error" title={`Could not load ${title.toLowerCase()}`} description={error} action={<button type="button" onClick={() => void loadPeople()} className="text-sm font-semibold text-primary">Try again</button>} />}
+      {!resultsLoading && !error && people.length === 0 && <StateMessage title={`No ${title.toLowerCase()} found`} description={debouncedSearch || areaId || governorId || bacentaId ? 'Try adjusting the search or filters.' : firstTimersOnly ? 'No people are currently marked as First Timers.' : 'No people records are available.'} />}
 
-      {!loading && !error && people.length > 0 && (
+      {!resultsLoading && !error && people.length > 0 && (
         <Card className="!overflow-hidden !rounded-xl !border-[#EBE7E4] !p-0 !shadow-[0_1px_3px_rgba(28,20,16,0.06)]">
           <div className="overflow-x-auto">
             <table className="min-w-[1180px] w-full text-left text-sm">
