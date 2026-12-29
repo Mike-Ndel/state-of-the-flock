@@ -3,6 +3,7 @@ import { MigrationService } from './migration.service';
 import { runDryRun } from '@stf/migration-pipeline';
 import { existsSync } from 'fs';
 import * as XLSX from 'xlsx';
+import { Prisma } from '@prisma/client';
 
 jest.mock('@stf/migration-pipeline', () => ({ runDryRun: jest.fn() }));
 
@@ -288,6 +289,34 @@ describe('MigrationService', () => {
       expect(prisma.__store.items.size).toBe(0);
       expect(prisma.__store.auditLogs).toHaveLength(0);
       expect(prisma.migrationReviewItem.createMany).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['migration_batch_create', 'batch'],
+      ['person_review_items_create_many', 'person'],
+      ['bacenta_pair_review_items_create_many', 'bacenta'],
+      ['migration_audit_log_create', 'audit'],
+    ])('attaches %s to the corresponding failed transaction write', async (operation, failurePoint) => {
+      const prisma: any = makeFakePrisma();
+      const error = new Prisma.PrismaClientKnownRequestError('synthetic failure', { code: 'P2002', clientVersion: 'test' });
+      if (failurePoint === 'batch') prisma.migrationBatch.create.mockRejectedValueOnce(error);
+      if (failurePoint === 'person') prisma.migrationReviewItem.createMany.mockRejectedValueOnce(error);
+      if (failurePoint === 'bacenta') prisma.migrationReviewItem.createMany.mockImplementationOnce(async ({ data }: any) => {
+        for (const d of data) prisma.__store.items.set(`item-${prisma.__store.items.size}`, d);
+        return { count: data.length };
+      }).mockRejectedValueOnce(error);
+      if (failurePoint === 'audit') prisma.auditLog.create.mockRejectedValueOnce(error);
+      (runDryRun as jest.Mock).mockReturnValueOnce({
+        report: { sourceFile: 'synthetic.xlsx', generatedAt: new Date(), totalRecordsDiscovered: 1, countsByStatus: {}, dataConflicts: [], generatedIds: [], bacentaCandidatePairs: [{ status: 'NEEDS_REVIEW', bacentaA: 'A', bacentaB: 'B' }] },
+        classifiedRecords: [personCandidate()],
+      });
+      const service = new MigrationService(prisma);
+
+      await expect(service.startDryRunFromUpload({ originalname: 'synthetic.xlsx', buffer: Buffer.from('PK\\u0003\\u0004synthetic') }, 'admin-1')).rejects.toBe(error);
+      expect((error as any).diagnosticOperation).toBe(operation);
+      expect(prisma.__store.batches.size).toBe(0);
+      expect(prisma.__store.items.size).toBe(0);
+      expect(prisma.__store.auditLogs).toHaveLength(0);
     });
 
     it('carries an uploaded dry-run batch through the existing explicit import service', async () => {

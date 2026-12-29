@@ -13,6 +13,17 @@ import { isImportEligible } from './eligibility';
 const DEFAULT_SOURCE_FILE = process.env.MIGRATION_SOURCE_FILE_PATH ?? '';
 export const MAX_MIGRATION_WORKBOOK_BYTES = 10 * 1024 * 1024;
 
+async function withDiagnosticOperation<T>(operation: string, write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    if (error && typeof error === 'object') {
+      Object.defineProperty(error, 'diagnosticOperation', { value: operation, configurable: true });
+    }
+    throw error;
+  }
+}
+
 function safeWorkbookName(originalName: string): string {
   const name = basename(originalName.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!name || !name.toLowerCase().endsWith('.xlsx')) {
@@ -130,9 +141,10 @@ export class MigrationService {
     const { report: pipelineReport, classifiedRecords } = parsed;
     const report = { ...pipelineReport, sourceFile };
     return this.prisma.$transaction(async (tx: any) => {
-      const batch = await tx.migrationBatch.create({ data: { sourceFile, sourceFingerprint, status: 'AWAITING_REVIEW' } });
+      const batch: any = await withDiagnosticOperation('migration_batch_create', () =>
+        tx.migrationBatch.create({ data: { sourceFile, sourceFingerprint, status: 'AWAITING_REVIEW' } }));
 
-      await tx.migrationReviewItem.createMany({
+      await withDiagnosticOperation('person_review_items_create_many', () => tx.migrationReviewItem.createMany({
         data: classifiedRecords.map((r: ClassifiedPersonRecord) => ({
           batchId: batch.id,
           recordType: 'PERSON',
@@ -140,9 +152,9 @@ export class MigrationService {
           sourceRef: { worksheet: r.source.worksheet, rowNumber: r.source.rowNumber, recordKey: r.recordKey },
           candidateData: r as unknown as object,
         })),
-      });
+      }));
 
-      await tx.migrationReviewItem.createMany({
+      await withDiagnosticOperation('bacenta_pair_review_items_create_many', () => tx.migrationReviewItem.createMany({
         data: report.bacentaCandidatePairs.map((p) => ({
           batchId: batch.id,
           recordType: 'BACENTA_PAIR',
@@ -150,11 +162,11 @@ export class MigrationService {
           sourceRef: { bacentaA: p.bacentaA, bacentaB: p.bacentaB },
           candidateData: p as unknown as object,
         })),
-      });
+      }));
 
-      await tx.auditLog.create({
+      await withDiagnosticOperation('migration_audit_log_create', () => tx.auditLog.create({
         data: { userId: actorId, action: 'MIGRATION_DRY_RUN_STARTED', entityType: 'MigrationBatch', entityId: batch.id, metadata: { sourceFile, totalRecords: report.totalRecordsDiscovered } },
-      });
+      }));
 
       return { batchId: batch.id, report };
     });
