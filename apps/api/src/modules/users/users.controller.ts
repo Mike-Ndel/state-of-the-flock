@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
 import { ListUsersQueryDto } from './dto/list-users-query.dto';
 import { AdminLeadershipDirectoryQueryDto } from './dto/admin-leadership-directory-query.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -36,6 +37,12 @@ export class UsersController {
   @RequirePermissions('user:create')
   async create(@Body() dto: CreateUserDto, @CurrentUser() actor: AuthenticatedUser) {
     return this.usersService.createUser(dto, actor.userId);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('user:create')
+  async update(@Param('id') id: string, @Body() dto: UpdateUserDto, @CurrentUser() actor: AuthenticatedUser) {
+    return this.usersService.updateUser(actor, id, dto);
   }
 
   @Post(':id/deactivate')

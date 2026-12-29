@@ -27,6 +27,7 @@ function makeFakeService() {
     listUsers: jest.fn().mockResolvedValue([]),
     getUserById: jest.fn().mockResolvedValue({ id: 'user-1' }),
     createUser: jest.fn(),
+    updateUser: jest.fn(),
     deactivate: jest.fn(),
   };
 }
@@ -79,6 +80,16 @@ describe('UsersController', () => {
     });
   });
 
+  describe('update()', () => {
+    it('delegates the account ID, contact DTO, and actor to usersService.updateUser', async () => {
+      const fakeService: any = makeFakeService();
+      const controller = new UsersController(fakeService);
+      const dto = { email: 'new@example.test' };
+      await controller.update('user-42', dto as any, superAdmin);
+      expect(fakeService.updateUser).toHaveBeenCalledWith(superAdmin, 'user-42', dto);
+    });
+  });
+
   // ── Permission metadata tests ──────────────────────────────
 
   describe('permission metadata', () => {
@@ -115,6 +126,10 @@ describe('UsersController', () => {
         UsersController.prototype.deactivate,
       );
       expect(permissions).toEqual(['user:deactivate']);
+    });
+
+    it('PATCH /users/:id (update) requires the existing Super Admin account-management permission', () => {
+      expect(reflector.get<string[]>(PERMISSIONS_KEY, UsersController.prototype.update)).toEqual(['user:create']);
     });
   });
 });

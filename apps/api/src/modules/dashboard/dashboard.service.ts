@@ -453,6 +453,7 @@ function describeActivity(action: string, entityType: string): string {
     FOLLOW_UP_UPDATED: 'Follow-up updated',
     FOLLOW_UP_COMPLETED: 'Follow-up completed',
     USER_CREATED: 'User account created',
+    USER_UPDATED: 'User account updated',
     USER_DEACTIVATED: 'User account deactivated',
     AREA_CREATED: 'Area created',
     SERVICE_CREATED: 'Service created',

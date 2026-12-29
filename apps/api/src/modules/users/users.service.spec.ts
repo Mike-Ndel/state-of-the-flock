@@ -6,7 +6,8 @@ jest.mock('bcrypt', () => ({
   compare: jest.fn().mockResolvedValue(false),
 }));
 
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { UsersService } from './users.service';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 
@@ -315,5 +316,60 @@ describe('UsersService.getUserById', () => {
     const service = new UsersService(fakePrisma);
     const result = await service.getUserById(superAdmin, 'user-1');
     expect(result.governor).toEqual({ id: 'gov-A', displayName: 'Ps Samuel', areaId: 'area-1' });
+  });
+});
+
+describe('UsersService.updateUser', () => {
+  function updatePrisma(current: any = { id: 'user-1', email: 'old@example.test', phone: '+237600000000' }, fail?: unknown) {
+    const auditLog = { create: jest.fn().mockResolvedValue({}) };
+    const user = {
+      findUnique: jest.fn().mockResolvedValue(current),
+      update: jest.fn().mockImplementation(async ({ data }: any) => {
+        if (fail) throw fail;
+        return { ...makeSafeUser(), ...current, ...data };
+      }),
+    };
+    const tx = { user, auditLog };
+    return {
+      user,
+      auditLog,
+      $transaction: jest.fn(async (callback: any) => callback(tx)),
+    };
+  }
+
+  it('updates contact details, preserves account role and scope, and records changed field names', async () => {
+    const prisma: any = updatePrisma();
+    const result = await new UsersService(prisma).updateUser(superAdmin, 'user-1', { email: 'new@example.test' });
+
+    expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'user-1' },
+      data: { email: 'new@example.test', phone: '+237600000000' },
+      select: expect.objectContaining({ role: expect.anything(), governor: expect.anything() }),
+    }));
+    expect(result?.role.name).toBe('GOVERNOR');
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      action: 'USER_UPDATED', entityType: 'User', entityId: 'user-1', metadata: { changedFields: ['email'] },
+    }) });
+  });
+
+  it('rejects invalid contact data and removal of the last account contact', async () => {
+    const prisma: any = updatePrisma();
+    const service = new UsersService(prisma);
+    await expect(service.updateUser(superAdmin, 'user-1', {})).rejects.toThrow(BadRequestException);
+    await expect(service.updateUser(superAdmin, 'user-1', { email: null, phone: '   ' })).rejects.toThrow(BadRequestException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('maps unique constraint races to a duplicate-account conflict', async () => {
+    const duplicate = new Prisma.PrismaClientKnownRequestError('unique constraint', { code: 'P2002', clientVersion: 'test' });
+    const prisma: any = updatePrisma(undefined, duplicate);
+    await expect(new UsersService(prisma).updateUser(superAdmin, 'user-1', { email: 'taken@example.test' })).rejects.toThrow(ConflictException);
+  });
+
+  it('rejects non-Super Admin or non-global scope before reading the target account', async () => {
+    const prisma: any = updatePrisma();
+    await expect(new UsersService(prisma).updateUser(governor, 'user-1', { email: 'new@example.test' })).rejects.toThrow(ForbiddenException);
+    await expect(new UsersService(prisma).updateUser({ ...superAdmin, scope: { type: 'AREA', areaId: 'area-1' } as any }, 'user-1', { email: 'new@example.test' })).rejects.toThrow(ForbiddenException);
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
   });
 });

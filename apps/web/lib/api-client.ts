@@ -866,5 +866,7 @@ export const usersApi = {
     accessToken: string,
     dto: { email?: string; phone?: string; roleName: 'SUPER_ADMIN' | 'OVERSEER' | 'GOVERNOR' | 'LEADER'; governorId?: string; areaId?: string; bacentaId?: string },
   ) => request<ProvisionedUser>('/users', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
+  update: (accessToken: string, id: string, dto: { email?: string | null; phone?: string | null }) =>
+    request<UserRecord>(`/users/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
   deactivate: (accessToken: string, id: string) => request<{ success: boolean }>(`/users/${id}/deactivate`, { method: 'POST', accessToken }),
 };

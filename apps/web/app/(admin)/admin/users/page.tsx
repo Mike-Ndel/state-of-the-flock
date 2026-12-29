@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Ban, Plus, Search, X } from 'lucide-react';
+import { Ban, Pencil, Plus, Search, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { usersApi, UserRecord, ListUsersFilters, ApiError, areasApi, governorsApi, bacentasApi } from '@/lib/api-client';
 import { Card } from '@/components/ui/Card';
@@ -91,6 +91,11 @@ export default function UserManagementPage() {
   const [temporaryCredential, setTemporaryCredential] = useState<{ user: string; password: string } | null>(null);
   const [deactivateId, setDeactivateId] = useState<string | null>(null);
   const [deactivating, setDeactivating] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserRecord | null>(null);
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   /* Debounce search input */
@@ -222,6 +227,41 @@ export default function UserManagementPage() {
     }
   }
 
+  function beginEdit(user: UserRecord) {
+    setEditingUser(user);
+    setEditEmail(user.email ?? '');
+    setEditPhone(user.phone ?? '');
+    setEditError(null);
+    setMessage(null);
+  }
+
+  async function updateUser(event: React.FormEvent) {
+    event.preventDefault();
+    if (!accessToken || !editingUser || savingEdit) return;
+    const email = editEmail.trim();
+    const phone = editPhone.trim();
+    if (!email && !phone) {
+      setEditError('Provide an email or phone number.');
+      return;
+    }
+    setSavingEdit(true);
+    setEditError(null);
+    setMessage(null);
+    try {
+      await usersApi.update(accessToken, editingUser.id, {
+        email: email || null,
+        phone: phone || null,
+      });
+      setEditingUser(null);
+      setMessage('Account details updated.');
+      await fetchUsers();
+    } catch (failure) {
+      setEditError(failure instanceof ApiError ? failure.message : 'Could not update this account.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   return (
     <div>
       {/* Page header */}
@@ -281,6 +321,31 @@ export default function UserManagementPage() {
             </form>
           )}
           {createError && <p role="alert" className="mt-3 text-sm text-danger">{createError}</p>}
+        </Card>
+      )}
+
+      {editingUser && (
+        <Card className="mb-4 !rounded-[14px] !border-[#EBE7E4] !p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-text-primary">Edit account details</h2>
+              <p className="mt-1 text-xs text-text-secondary">Role and organizational assignment are unchanged.</p>
+            </div>
+            <button type="button" aria-label="Close edit account form" onClick={() => setEditingUser(null)} disabled={savingEdit} className="rounded-md p-2 text-text-secondary hover:bg-bg-subtle disabled:opacity-50"><X size={16} /></button>
+          </div>
+          <form onSubmit={updateUser} className="mt-4 grid gap-3 md:grid-cols-2">
+            <label className="text-xs font-semibold text-text-secondary">Email
+              <input type="email" value={editEmail} onChange={(event) => setEditEmail(event.target.value)} placeholder="account@example.test" className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal" />
+            </label>
+            <label className="text-xs font-semibold text-text-secondary">Phone
+              <input type="tel" value={editPhone} onChange={(event) => setEditPhone(event.target.value)} placeholder="+237..." className="mt-1 h-10 w-full rounded-md border border-border px-3 text-sm font-normal" />
+            </label>
+            {editError && <p role="alert" className="md:col-span-2 text-sm text-danger">{editError}</p>}
+            <div className="md:col-span-2 flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingUser(null)} disabled={savingEdit} className="min-h-[44px] rounded-md border border-border px-4 text-sm disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={savingEdit} className="inline-flex min-h-[44px] items-center rounded-md bg-primary px-4 text-sm font-semibold text-white disabled:opacity-50">{savingEdit ? 'Saving…' : 'Save account'}</button>
+            </div>
+          </form>
         </Card>
       )}
 
@@ -431,6 +496,7 @@ export default function UserManagementPage() {
                           {formatDate(user.createdAt)}
                         </td>
                         <td className="px-4 py-3 text-right">
+                          <button type="button" onClick={() => beginEdit(user)} className="mr-2 inline-flex h-9 items-center gap-1 rounded-md border border-border px-2 text-xs font-semibold text-text-primary"><Pencil size={14} /> Edit</button>
                           {user.isActive ? (
                             deactivateId === user.id ? (
                               <div className="flex justify-end gap-2">

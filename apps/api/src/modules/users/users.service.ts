@@ -5,6 +5,7 @@ import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaginatedResult } from '../../common/types/paginated-result.type';
 import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
 import { ListUsersQueryDto } from './dto/list-users-query.dto';
 import { AdminLeadershipDirectoryQueryDto } from './dto/admin-leadership-directory-query.dto';
 import { AuthenticatedUser, OrgScope } from '../../common/types/authenticated-user.type';
@@ -214,6 +215,60 @@ export class UsersService {
     }
 
     return user;
+  }
+
+  /** Update contact details only; account role and organization links remain unchanged. */
+  async updateUser(actor: AuthenticatedUser, userId: string, dto: UpdateUserDto) {
+    if (actor.roleName !== 'SUPER_ADMIN' || actor.scope.type !== 'ALL') {
+      throw new ForbiddenException('Only Super Admins can edit user accounts.');
+    }
+    if (dto.email === undefined && dto.phone === undefined) {
+      throw new BadRequestException('Provide an email or phone number to update.');
+    }
+
+    const current = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, phone: true },
+    });
+    if (!current) throw new NotFoundException('User not found.');
+
+    const email = dto.email === undefined ? current.email : (dto.email?.trim() || null);
+    const phone = dto.phone === undefined ? current.phone : (dto.phone?.trim() || null);
+    if (!email && !phone) throw new BadRequestException('A user must have an email or a phone number.');
+
+    const changedFields = [
+      ...(email !== current.email ? ['email'] : []),
+      ...(phone !== current.phone ? ['phone'] : []),
+    ];
+    if (changedFields.length === 0) {
+      return this.prisma.user.findUnique({ where: { id: userId }, select: SAFE_USER_SELECT });
+    }
+
+    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      let updated: Prisma.UserGetPayload<{ select: typeof SAFE_USER_SELECT }>;
+      try {
+        updated = await tx.user.update({
+          where: { id: userId },
+          data: { email, phone },
+          select: SAFE_USER_SELECT,
+        });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+          throw new ConflictException('A user with this email or phone number already exists.');
+        }
+        throw error;
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: actor.userId,
+          action: 'USER_UPDATED',
+          entityType: 'User',
+          entityId: userId,
+          metadata: { changedFields },
+        },
+      });
+      return updated;
+    });
   }
 
   /**

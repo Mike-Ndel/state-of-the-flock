@@ -44,6 +44,7 @@ jest.mock('@/lib/auth-context', () => ({
 /* API client mock */
 const mockListUsers = jest.fn();
 const mockCreateUser = jest.fn();
+const mockUpdateUser = jest.fn();
 const mockDeactivateUser = jest.fn();
 const mockAreasList = jest.fn();
 const mockGovernorsList = jest.fn();
@@ -54,6 +55,7 @@ jest.mock('@/lib/api-client', () => ({
     list: (...args: unknown[]) => mockListUsers(...args),
     get: jest.fn(),
     create: (...args: unknown[]) => mockCreateUser(...args),
+    update: (...args: unknown[]) => mockUpdateUser(...args),
     deactivate: (...args: unknown[]) => mockDeactivateUser(...args),
   },
   areasApi: { list: (...args: unknown[]) => mockAreasList(...args) },
@@ -108,6 +110,7 @@ describe('User Management page', () => {
       user: { id: 'new-user', email: 'provisioned@example.test', phone: null, role: 'LEADER' },
       temporaryPassword: 'Synthetic-Temporary-Password!',
     });
+    mockUpdateUser.mockResolvedValue(makeUser({ email: 'updated@flc.org' }));
     mockDeactivateUser.mockResolvedValue({ success: true });
     jest.useFakeTimers({ advanceTimers: true });
   });
@@ -391,6 +394,57 @@ describe('User Management page', () => {
 
     await waitFor(() => expect(mockDeactivateUser).toHaveBeenCalledWith('test-token', 'user-1'));
     expect(screen.getByText('Account deactivated and existing sessions revoked.')).toBeInTheDocument();
+  });
+
+  it('edits account contact details and refreshes the account list', async () => {
+    jest.useRealTimers();
+    mockListUsers.mockResolvedValue([makeUser()]);
+    render(<UserManagementPage />);
+    await waitFor(() => expect(screen.getByText('leader@flc.org')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: /Edit/ }));
+    expect(screen.getByText('Role and organizational assignment are unchanged.')).toBeInTheDocument();
+    const emailInput = screen.getByLabelText('Email', { selector: 'input' });
+    await userEvent.clear(emailInput);
+    await userEvent.type(emailInput, 'updated@flc.org');
+    await userEvent.click(screen.getByRole('button', { name: 'Save account' }));
+
+    await waitFor(() => expect(mockUpdateUser).toHaveBeenCalledWith('test-token', 'user-1', {
+      email: 'updated@flc.org', phone: '+237600000001',
+    }));
+    expect(await screen.findByText('Account details updated.')).toBeInTheDocument();
+    expect(mockListUsers).toHaveBeenCalledTimes(2);
+  });
+
+  it('validates that at least one contact remains before submitting an account edit', async () => {
+    jest.useRealTimers();
+    mockListUsers.mockResolvedValue([makeUser()]);
+    render(<UserManagementPage />);
+    await waitFor(() => expect(screen.getByText('leader@flc.org')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: /Edit/ }));
+    await userEvent.clear(screen.getByLabelText('Email', { selector: 'input' }));
+    await userEvent.clear(screen.getByLabelText('Phone', { selector: 'input' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save account' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Provide an email or phone number.');
+    expect(mockUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('shows duplicate-account API errors in the edit form', async () => {
+    jest.useRealTimers();
+    mockListUsers.mockResolvedValue([makeUser()]);
+    mockUpdateUser.mockRejectedValue(new ApiError(409, 'A user with this email or phone number already exists.'));
+    render(<UserManagementPage />);
+    await waitFor(() => expect(screen.getByText('leader@flc.org')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: /Edit/ }));
+    const emailInput = screen.getByLabelText('Email', { selector: 'input' });
+    await userEvent.clear(emailInput);
+    await userEvent.type(emailInput, 'taken@flc.org');
+    await userEvent.click(screen.getByRole('button', { name: 'Save account' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A user with this email or phone number already exists.');
   });
 });
 
