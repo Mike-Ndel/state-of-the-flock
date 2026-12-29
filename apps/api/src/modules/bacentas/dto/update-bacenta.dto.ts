@@ -10,4 +10,12 @@ export class UpdateBacentaDto {
   @IsOptional()
   @IsString()
   governorId?: string;
+
+  @IsString()
+  @MinLength(1)
+  expectedName!: string;
+
+  @IsString()
+  @MinLength(1)
+  expectedGovernorId!: string;
 }

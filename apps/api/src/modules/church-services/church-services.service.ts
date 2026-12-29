@@ -12,7 +12,7 @@ export class ChurchServicesService {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Service name cannot be empty.');
     const existing = await this.prisma.service.findUnique({ where: { name } });
-    if (existing) throw new ConflictException(`A Service named "${dto.name}" already exists.`);
+    if (existing) throw new ConflictException(`A Service named "${name}" already exists.`);
 
     return this.prisma.$transaction(async (tx) => {
       const service = await tx.service.create({ data: { name } });

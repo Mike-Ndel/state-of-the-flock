@@ -19,6 +19,8 @@ function makeFakePrisma(overrides: any = {}) {
       findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn(async ({ data }: any) => ({ id: 'bac-A', ...data })),
     },
+    attendanceSession: { updateMany: jest.fn() },
+    attendanceRecord: { updateMany: jest.fn() },
     orgEvent: { create: jest.fn(async ({ data }: any) => ({ id: `event-${data.eventType}`, ...data })) },
     bacentaOrgEvent: { create: jest.fn().mockResolvedValue({}) },
     auditLog: { create: jest.fn().mockResolvedValue({}) },
@@ -101,6 +103,8 @@ describe('BacentasService', () => {
     await new BacentasService(fakePrisma).update('bac-A', {
       name: 'New name',
       governorId: 'gov-new',
+      expectedName: 'Old name',
+      expectedGovernorId: 'gov-old',
     }, 'actor-1');
 
     expect(fakePrisma.bacenta.update).toHaveBeenCalledWith({
@@ -112,7 +116,23 @@ describe('BacentasService', () => {
     expect(fakePrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'BACENTA_UPDATED', entityId: 'bac-A' }),
     }));
+    expect(fakePrisma.bacenta.create).not.toHaveBeenCalled();
+    expect(fakePrisma.attendanceSession.updateMany).not.toHaveBeenCalled();
+    expect(fakePrisma.attendanceRecord.updateMany).not.toHaveBeenCalled();
     expect(fakePrisma.person?.updateMany).toBeUndefined();
+  });
+
+  it('rejects stale reassignment snapshots before changing the Bacenta', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({
+      id: 'bac-A', name: 'Current name', governorId: 'gov-current', isActive: true,
+      governor: { id: 'gov-current', displayName: 'Current Governor' },
+    });
+    await expect(new BacentasService(fakePrisma).update('bac-A', {
+      governorId: 'gov-new', expectedName: 'Stale name', expectedGovernorId: 'gov-old',
+    }, 'actor-1')).rejects.toThrow('changed since it was loaded');
+    expect(fakePrisma.bacenta.update).not.toHaveBeenCalled();
+    expect(fakePrisma.orgEvent.create).not.toHaveBeenCalled();
   });
 
   it('prevents Bacenta closure while members remain assigned', async () => {

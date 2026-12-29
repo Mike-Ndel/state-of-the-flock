@@ -127,4 +127,32 @@ describe('Super Admin dashboard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the administration dashboard.');
     expect(screen.queryByText('No dashboard data is available for this period.')).not.toBeInTheDocument();
   });
+
+  it('retries a failed summary request', async () => {
+    mockGetAdminSummary.mockRejectedValueOnce(new Error('request failed'));
+    render(<AdminDashboardPage />);
+    await screen.findByRole('alert');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('1,240')).toBeInTheDocument();
+    expect(mockGetAdminSummary).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows accessible loading and real empty-data states', async () => {
+    mockGetAdminSummary.mockImplementationOnce(() => new Promise(() => {}));
+    const { unmount } = render(<AdminDashboardPage />);
+    expect(screen.getByText('Loading administration dashboard…')).toBeInTheDocument();
+    unmount();
+
+    const empty = makeSummary();
+    empty.areaDistribution = [];
+    empty.serviceDistribution = [];
+    empty.bacentaSubmissions = [];
+    empty.recentActivity = [];
+    mockGetAdminSummary.mockResolvedValueOnce(empty);
+    render(<AdminDashboardPage />);
+    expect(await screen.findByText('No attendance sessions were opened for this week.')).toBeInTheDocument();
+    expect(screen.getByText('No recent activity is available.')).toBeInTheDocument();
+    expect(screen.getAllByText('No attendance records for this week.').length).toBeGreaterThanOrEqual(1);
+  });
 });

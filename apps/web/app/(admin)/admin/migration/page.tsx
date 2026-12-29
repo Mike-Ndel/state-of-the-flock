@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Database, FileSearch, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Database, FileSearch, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { ApiError, MigrationBatchSummary, MigrationImportResult, MigrationReviewItem, migrationApi } from '@/lib/api-client';
 
@@ -24,6 +24,8 @@ function Badge({ value }: { value?: string | null }) {
 function ErrorBox({ message }: { message: string }) {
   return <div role="alert" className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"><AlertCircle size={18} className="shrink-0" />{message}</div>;
 }
+
+const MAX_WORKBOOK_BYTES = 10 * 1024 * 1024;
 
 export default function MigrationPage() {
   const { accessToken } = useAuth();
@@ -49,6 +51,10 @@ export default function MigrationPage() {
   const [resolutionFilter, setResolutionFilter] = useState('');
   const selectedIdRef = useRef(selectedId);
   const itemRequestId = useRef(0);
+  const uploadController = useRef<AbortController | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   selectedIdRef.current = selectedId;
 
   const selectedItem = items.find((item) => item.id === selectedItemId) ?? null;
@@ -132,15 +138,46 @@ export default function MigrationPage() {
     setPage(1);
   }
 
-  async function startDryRun() {
-    if (!accessToken) return;
+  function selectWorkbook(file: File | undefined) {
+    setError(''); setNotice(''); setUploadProgress(null);
+    if (!file) { setSelectedFile(null); return; }
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      setSelectedFile(null); setError('Choose an Excel workbook with the .xlsx extension.');
+      if (fileInput.current) fileInput.current.value = '';
+      return;
+    }
+    if (file.size === 0) {
+      setSelectedFile(null); setError('The selected workbook is empty.');
+      if (fileInput.current) fileInput.current.value = '';
+      return;
+    }
+    if (file.size > MAX_WORKBOOK_BYTES) {
+      setSelectedFile(null); setError('Workbook exceeds the 10 MiB upload limit.');
+      if (fileInput.current) fileInput.current.value = '';
+      return;
+    }
+    setSelectedFile(file);
+  }
+
+  async function uploadWorkbook() {
+    if (!accessToken || !selectedFile || working) return;
     setWorking(true); setError(''); setNotice(''); setReport(null);
+    setUploadProgress(0);
+    const controller = new AbortController();
+    uploadController.current = controller;
     try {
-      const result = await migrationApi.startDryRun(accessToken);
+      const result = await migrationApi.uploadWorkbook(accessToken, selectedFile, controller.signal, setUploadProgress);
       setReport(result.report as Report); setNotice('Dry-run completed. A review batch was created; no records were imported.');
+      setSelectedFile(null);
+      if (fileInput.current) fileInput.current.value = '';
       await refreshBatches(result.batchId);
-    } catch (e) { setError(e instanceof ApiError && e.status === 403 ? 'Your account does not have permission to start a migration dry-run.' : e instanceof Error ? e.message : 'Dry-run failed.'); }
-    finally { setWorking(false); }
+    } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') {
+        setNotice('Upload request cancelled. Refresh batch history to check whether the server completed the dry-run.');
+      } else {
+        setError(e instanceof ApiError && e.status === 403 ? 'Your account does not have permission to upload a migration workbook.' : e instanceof Error ? e.message : 'Workbook upload failed.');
+      }
+    } finally { uploadController.current = null; setUploadProgress(null); setWorking(false); }
   }
 
   async function resolveItem(resolution: 'APPROVE' | 'REJECT' | 'KEEP_SEPARATE' | 'MERGE') {
@@ -209,10 +246,19 @@ export default function MigrationPage() {
   return <div className="space-y-6">
     <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div><p className="text-xs font-bold uppercase tracking-wider text-primary">Super Admin</p><h1 className="mt-1 text-2xl font-semibold text-text-primary" style={{ fontFamily: 'Georgia, serif' }}>Data Migration</h1><p className="mt-1 max-w-2xl text-sm text-text-secondary">Validate source records, review exceptions, then explicitly approve eligible records for import.</p></div>
-      <button type="button" onClick={startDryRun} disabled={working} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-60"><FileSearch size={17} />{working ? 'Working…' : 'Start dry-run'}</button>
+      <form className="flex flex-col gap-2 sm:min-w-[360px]" onSubmit={(event) => { event.preventDefault(); void uploadWorkbook(); }}>
+        <label htmlFor="migration-workbook" className="text-xs font-semibold text-text-secondary">Excel workbook (.xlsx, up to 10 MiB)</label>
+        <div className="flex flex-wrap items-center gap-2">
+          <input ref={fileInput} id="migration-workbook" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={working} onChange={(event) => selectWorkbook(event.currentTarget.files?.[0])} className="min-h-10 min-w-0 flex-1 rounded-lg border border-border bg-white px-2 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-bg-subtle file:px-2 file:py-1 file:text-xs" />
+          <button type="submit" disabled={working || !selectedFile} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-dark disabled:opacity-60"><FileSearch size={16} />{working ? 'Uploading…' : 'Upload and validate'}</button>
+          {working && <button type="button" onClick={() => uploadController.current?.abort()} className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-border px-3 text-sm" aria-label="Cancel workbook upload"><X size={15} />Cancel</button>}
+        </div>
+        {selectedFile && <p className="text-xs text-text-secondary">Selected: {selectedFile.name} ({(selectedFile.size / (1024 * 1024)).toFixed(2)} MiB)</p>}
+        {working && <div aria-live="polite" aria-busy="true" className="text-xs text-text-secondary"><p>{uploadProgress === null || uploadProgress >= 100 ? 'Running read-only workbook validation…' : `Uploading workbook… ${uploadProgress}%`}</p>{uploadProgress !== null && uploadProgress < 100 && <progress aria-label="Workbook upload progress" max={100} value={uploadProgress} className="mt-1 h-2 w-full accent-primary" />}</div>}
+      </form>
     </header>
 
-    <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><div className="flex gap-2"><ShieldAlert size={18} className="shrink-0" /><p><strong>Dry-run only:</strong> Starting a dry-run reads the server-configured source file and creates a review batch. It does not import records. Import is a separate, confirmed action.</p></div></div>
+    <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><div className="flex gap-2"><ShieldAlert size={18} className="shrink-0" /><p><strong>Dry-run only:</strong> Upload validates the selected workbook and creates a review batch. It does not import organization or member records. Import is a separate, confirmed action. Historical attendance is not imported.</p></div></div>
     {error && <ErrorBox message={error} />}{notice && <div role="status" className={`rounded-lg border p-3 text-sm ${notice.startsWith('Import incomplete:') || notice.startsWith('Import outcome unclear:') ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-green-200 bg-green-50 text-green-800'}`}>{notice}</div>}
     {(importResult?.invalidItems?.length || importResult?.pendingItems?.length) ? <section aria-label="Import issues" className="rounded-lg border border-amber-200 bg-white p-4"><h2 className="text-sm font-semibold text-amber-900">Records requiring attention</h2><ul className="mt-2 space-y-2 text-sm text-amber-900">{[...(importResult?.invalidItems ?? []), ...(importResult?.pendingItems ?? [])].map((entry) => <li key={entry.itemId}><span className="font-medium">{entry.recordKey ?? entry.itemId}</span><ul className="ml-5 mt-1 list-disc">{entry.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul></li>)}</ul></section> : null}
 

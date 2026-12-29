@@ -35,6 +35,7 @@ export class AreasService {
     }
     return this.prisma.area.findMany({
       include: {
+        _count: { select: { governors: true, users: true } },
         governors: {
           include: {
             bacentas: {
@@ -97,5 +98,48 @@ export class AreasService {
       });
       return updated;
     });
+  }
+
+  async delete(id: string, actorId: string) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM areas WHERE id = ${id} FOR UPDATE`;
+        const area = await tx.area.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            name: true,
+            _count: { select: { governors: true, users: true } },
+          },
+        });
+        if (!area) throw new NotFoundException(`Area ${id} does not exist.`);
+
+        const governorCount = area._count.governors;
+        const scopedUserCount = area._count.users;
+        if (governorCount || scopedUserCount) {
+          const dependencies = [
+            ...(governorCount ? [`${governorCount} Governor${governorCount === 1 ? '' : 's'} (including inactive)`] : []),
+            ...(scopedUserCount ? [`${scopedUserCount} scoped account${scopedUserCount === 1 ? '' : 's'}`] : []),
+          ].join(' and ');
+          throw new ConflictException(
+            `Area "${area.name}" cannot be deleted because it is linked to ${dependencies}. Those links may retain Bacentas, members, attendance, follow-ups, and organizational history. Deactivate the Area instead; no records were deleted.`,
+          );
+        }
+
+        const deleted = await tx.area.delete({ where: { id } });
+        await tx.auditLog.create({
+          data: { userId: actorId, action: 'AREA_DELETED', entityType: 'Area', entityId: id, metadata: { name: area.name } },
+        });
+        return deleted;
+      });
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined;
+      if (code === 'P2003' || code === '23503') {
+        throw new ConflictException('This Area acquired dependent records and cannot be deleted. No related records were deleted; deactivate the Area instead.');
+      }
+      throw error;
+    }
   }
 }

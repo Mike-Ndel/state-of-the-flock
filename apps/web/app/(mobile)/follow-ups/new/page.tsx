@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { TopBar } from '@/components/mobile/TopBar';
 import { Button } from '@/components/ui/Button';
 import { Avatar } from '@/components/ui/Avatar';
@@ -17,6 +18,7 @@ const TYPES: { value: FollowUp['type']; label: string }[] = [
 ];
 
 export default function NewFollowUpPage() {
+  const adminMode = usePathname().startsWith('/admin/follow-ups');
   const { accessToken, profile } = useAuth();
   const router = useRouter();
 
@@ -73,7 +75,7 @@ export default function NewFollowUpPage() {
     setSubmitting(true);
     try {
       await followUpApi.create(accessToken, { personId: selectedPerson.id, type, note: note.trim() || undefined, dueDate: dueDate || undefined, assignedToId: assignedToId || undefined });
-      router.push('/follow-ups');
+      router.push(adminMode ? '/admin/follow-ups' : '/follow-ups');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not create this follow-up.');
     } finally {

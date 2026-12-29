@@ -92,30 +92,35 @@ export class BacentasService {
     if (name === undefined && dto.governorId === undefined) {
       throw new BadRequestException('Provide a Bacenta name or Governor assignment to update.');
     }
-    const current = await this.prisma.bacenta.findUnique({
-      where: { id },
-      include: { governor: { include: { area: true, service: true } } },
-    });
-    if (!current) throw new NotFoundException(`Bacenta ${id} does not exist.`);
-
-    let targetGovernor = current.governor;
-    if (dto.governorId && dto.governorId !== current.governorId) {
-      const found = await this.prisma.governor.findUnique({
-        where: { id: dto.governorId },
-        include: { area: true, service: true },
-      });
-      if (!found) throw new NotFoundException(`Governor ${dto.governorId} does not exist.`);
-      if (!found.isActive || !found.area.isActive || !found.service.isActive) {
-        throw new ConflictException('A Bacenta must be assigned to an active Governor, Area and Service.');
-      }
-      targetGovernor = found;
-    }
-
-    const nameChanged = name !== undefined && name !== current.name;
-    const governorChanged = targetGovernor.id !== current.governorId;
-    if (!nameChanged && !governorChanged) return current;
-
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM bacentas WHERE id = ${id} FOR UPDATE`;
+      const current = await tx.bacenta.findUnique({
+        where: { id },
+        include: { governor: { include: { area: true, service: true } } },
+      });
+      if (!current) throw new NotFoundException(`Bacenta ${id} does not exist.`);
+      if (current.name !== dto.expectedName || current.governorId !== dto.expectedGovernorId) {
+        throw new ConflictException('This Bacenta changed since it was loaded. Refresh the directory and review its current assignment before saving.');
+      }
+
+      let targetGovernor = current.governor;
+      if (dto.governorId && dto.governorId !== current.governorId) {
+        await tx.$queryRaw`SELECT id FROM governors WHERE id = ${dto.governorId} FOR SHARE`;
+        const found = await tx.governor.findUnique({
+          where: { id: dto.governorId },
+          include: { area: true, service: true },
+        });
+        if (!found) throw new NotFoundException(`Governor ${dto.governorId} does not exist.`);
+        if (!found.isActive || !found.area.isActive || !found.service.isActive) {
+          throw new ConflictException('A Bacenta must be assigned to an active Governor, Area and Service.');
+        }
+        targetGovernor = found;
+      }
+
+      const nameChanged = name !== undefined && name !== current.name;
+      const governorChanged = targetGovernor.id !== current.governorId;
+      if (!nameChanged && !governorChanged) return current;
+
       const updated = await tx.bacenta.update({
         where: { id },
         data: {

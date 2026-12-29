@@ -108,9 +108,11 @@ export default function AdminBacentasDirectory() {
       await bacentasApi.update(accessToken, bacenta.id, {
         name: editingName.trim(),
         governorId: editingGovernorId,
+        expectedName: bacenta.name,
+        expectedGovernorId: bacenta.governorId,
       });
       setEditingId(null);
-      setMessage('Bacenta updated. Existing members remain assigned to this Bacenta; the Governor change is recorded in organizational history.');
+      setMessage('Bacenta updated. Members and attendance remain attached to this Bacenta; the Governor change is recorded in organizational history.');
       await loadBacentas();
     } catch (failure) {
       setMutationError(failure instanceof ApiError ? failure.message : 'Could not update this Bacenta.');
@@ -220,7 +222,7 @@ export default function AdminBacentasDirectory() {
                         <span>{bacenta._count?.attendanceSessions ?? 0} sessions · latest {dateLabel(latestSession?.sundayDate)}</span>
                         {latestSession && <span>Latest status: {latestSession.status}</span>}
                       </div>
-                      {editingId === bacenta.id && <p className="mt-2 text-[11px] text-text-secondary">Changing Governor does not move members. The reassignment is recorded as organizational history.</p>}
+                      {editingId === bacenta.id && <p className="mt-2 text-[11px] text-text-secondary">Changing Governor does not move members or attendance records. The current assignment is updated and the reassignment is recorded as organizational history.</p>}
                     </div>
 
                     <div className="flex flex-wrap gap-2">

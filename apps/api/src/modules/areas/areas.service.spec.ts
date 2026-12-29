@@ -15,6 +15,7 @@ function makePrisma() {
     area: {
       create: jest.fn(async ({ data }: any) => ({ id: 'area-new', ...data, isActive: true })),
       update: jest.fn(async ({ data }: any) => ({ id: 'area-1', ...data, isActive: false })),
+      delete: jest.fn(async ({ where }: any) => ({ id: where.id, name: 'North', isActive: false })),
       findUnique: jest.fn(),
     },
     auditLog: { create: jest.fn().mockResolvedValue({}) },
@@ -81,6 +82,48 @@ describe('AreasService', () => {
     expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'AREA_DEACTIVATED', entityId: 'area-1' }),
     }));
+  });
+
+  it('hard-deletes an Area only when no Governors or scoped accounts reference it and preserves the audit event', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.area.findUnique.mockResolvedValueOnce({ id: 'area-1', name: 'North', _count: { governors: 0, users: 0 } });
+
+    const result = await new AreasService(prisma).delete('area-1', admin.userId);
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.area.delete).toHaveBeenCalledWith({ where: { id: 'area-1' } });
+    expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'AREA_DELETED', entityId: 'area-1', metadata: { name: 'North' } }),
+    }));
+    expect(result.id).toBe('area-1');
+  });
+
+  it('blocks deletion when any active or inactive Governor or scoped account remains', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.area.findUnique.mockResolvedValueOnce({ id: 'area-1', name: 'North', _count: { governors: 2, users: 1 } });
+
+    await expect(new AreasService(prisma).delete('area-1', admin.userId)).rejects.toThrow(
+      '2 Governors (including inactive) and 1 scoped account',
+    );
+    expect(tx.area.delete).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('maps a restrictive foreign-key race to a safe conflict without cascading', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.area.findUnique.mockResolvedValueOnce({ id: 'area-1', name: 'North', _count: { governors: 0, users: 0 } });
+    tx.area.delete.mockRejectedValueOnce({ code: 'P2003' });
+
+    await expect(new AreasService(prisma).delete('area-1', admin.userId)).rejects.toThrow('acquired dependent records');
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('returns not found when deleting a missing Area', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.area.findUnique.mockResolvedValueOnce(null);
+
+    await expect(new AreasService(prisma).delete('missing', admin.userId)).rejects.toThrow('Area missing does not exist');
+    expect(tx.area.delete).not.toHaveBeenCalled();
   });
 
   it('restricts the admin directory to Super Admins', async () => {

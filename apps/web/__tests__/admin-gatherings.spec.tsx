@@ -12,8 +12,11 @@ const mockAttendanceSubmit = jest.fn();
 const mockPeopleList = jest.fn();
 const mockAreasDirectory = jest.fn();
 const mockAreaUpdate = jest.fn();
+const mockAreaDelete = jest.fn();
 const mockServicesDirectory = jest.fn();
+const mockServiceCreate = jest.fn();
 const mockServiceUpdate = jest.fn();
+const mockServiceDeactivate = jest.fn();
 const mockGovernorsList = jest.fn();
 const mockBacentasDirectory = jest.fn();
 const mockBacentaUpdate = jest.fn();
@@ -50,10 +53,13 @@ jest.mock('@/lib/api-client', () => ({
   areasApi: {
     adminDirectory: (...args: unknown[]) => mockAreasDirectory(...args),
     update: (...args: unknown[]) => mockAreaUpdate(...args),
+    delete: (...args: unknown[]) => mockAreaDelete(...args),
   },
   servicesApi: {
     adminDirectory: (...args: unknown[]) => mockServicesDirectory(...args),
+    create: (...args: unknown[]) => mockServiceCreate(...args),
     update: (...args: unknown[]) => mockServiceUpdate(...args),
+    deactivate: (...args: unknown[]) => mockServiceDeactivate(...args),
   },
   governorsApi: { list: (...args: unknown[]) => mockGovernorsList(...args) },
   bacentasApi: {
@@ -64,6 +70,7 @@ jest.mock('@/lib/api-client', () => ({
 }));
 
 import AdminAttendancePage from '@/components/admin/AdminAttendancePage';
+import AdminAttendanceSessionsPage from '@/components/admin/AdminAttendanceSessionsPage';
 import MinistriesPage from '@/app/(admin)/admin/ministries/page';
 import AdminBacentasDirectory from '@/components/admin/AdminBacentasDirectory';
 import { AdminOrgUnitsDirectory } from '@/components/admin/AdminOrgUnitsDirectory';
@@ -130,8 +137,11 @@ beforeEach(() => {
   mockPeopleList.mockResolvedValue(roster);
   mockAreasDirectory.mockResolvedValue([]);
   mockAreaUpdate.mockResolvedValue({});
+  mockAreaDelete.mockResolvedValue({});
   mockServicesDirectory.mockResolvedValue([]);
+  mockServiceCreate.mockResolvedValue({});
   mockServiceUpdate.mockResolvedValue({});
+  mockServiceDeactivate.mockResolvedValue({});
   mockGovernorsList.mockResolvedValue([]);
   mockBacentasDirectory.mockResolvedValue([bacenta]);
   mockBacentaUpdate.mockResolvedValue({});
@@ -139,6 +149,26 @@ beforeEach(() => {
 });
 
 describe('Gatherings administration', () => {
+  it('loads session history with the selected date, scope and status filters', async () => {
+    const user = userEvent.setup();
+    mockAreasDirectory.mockResolvedValue([{ id: 'area-1', name: 'North Area', isActive: true, governors: [], users: [] }]);
+    render(<AdminAttendanceSessionsPage />);
+
+    await waitFor(() => expect(mockAttendanceDirectory).toHaveBeenCalled());
+    await user.selectOptions(screen.getByLabelText('Session status filter'), 'REVIEWED');
+    await user.selectOptions(screen.getByLabelText('Session Area filter'), 'area-1');
+    fireEvent.change(screen.getByLabelText('Sessions from date'), { target: { value: '2026-07-01' } });
+    fireEvent.change(screen.getByLabelText('Sessions to date'), { target: { value: '2026-07-31' } });
+
+    await waitFor(() => expect(mockAttendanceDirectory).toHaveBeenLastCalledWith('test-token', expect.objectContaining({
+      status: 'REVIEWED',
+      areaId: 'area-1',
+      dateFrom: '2026-07-01',
+      dateTo: '2026-07-31',
+    })));
+    expect(await screen.findByText('No attendance sessions found')).toBeInTheDocument();
+  });
+
   it('keeps searched attendance marks, enforces complete marks, and saves before submission', async () => {
     const user = userEvent.setup();
     render(<AdminAttendancePage />);
@@ -215,6 +245,77 @@ describe('Gatherings administration', () => {
     expect(mockAreasDirectory).toHaveBeenCalledTimes(2);
   });
 
+  it('deletes an unlinked Area only after explicit confirmation', async () => {
+    const user = userEvent.setup();
+    mockAreasDirectory.mockResolvedValue([{ id: 'a1', name: 'North Area', isActive: true, governors: [], users: [], _count: { governors: 0, users: 0 } }]);
+    render(<AdminOrgUnitsDirectory kind="areas" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Delete Area' }));
+    expect(screen.getByText(/This is permanent/)).toBeInTheDocument();
+    expect(mockAreaDelete).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
+
+    await waitFor(() => {
+      expect(mockAreaDelete).toHaveBeenCalledWith('test-token', 'a1');
+      expect(screen.getByRole('status')).toHaveTextContent('Area deleted. Audit history remains available.');
+    });
+  });
+
+  it('explains and disables Area deletion when historical dependencies remain', async () => {
+    mockAreasDirectory.mockResolvedValue([{ id: 'a1', name: 'North Area', isActive: false, governors: [], users: [], _count: { governors: 2, users: 1 } }]);
+    render(<AdminOrgUnitsDirectory kind="areas" />);
+
+    expect(await screen.findByText('North Area')).toBeInTheDocument();
+    expect(screen.getAllByText('Inactive').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: 'Delete Area' })).toBeDisabled();
+    expect(screen.getByLabelText('Area deletion restriction for North Area')).toHaveTextContent(/2 linked Governors and 1 scoped account/);
+    expect(mockAreaDelete).not.toHaveBeenCalled();
+  });
+
+  it('creates and renames Services through the admin directory API', async () => {
+    const user = userEvent.setup();
+    mockServicesDirectory.mockResolvedValue([{ id: 's1', name: 'Sunday Service', isActive: true, governors: [] }]);
+    render(<AdminOrgUnitsDirectory kind="services" />);
+
+    const nameInput = await screen.findByLabelText('Service name');
+    await user.type(nameInput, 'Evening Service');
+    await user.click(screen.getByRole('button', { name: 'Add Service' }));
+    await waitFor(() => expect(mockServiceCreate).toHaveBeenCalledWith('test-token', { name: 'Evening Service' }));
+
+    await user.click(screen.getByRole('button', { name: 'Rename' }));
+    const renameInput = screen.getByLabelText('Rename Service');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Saturday Service');
+    await user.click(screen.getByRole('button', { name: 'Save name' }));
+    await waitFor(() => expect(mockServiceUpdate).toHaveBeenCalledWith('test-token', 's1', { name: 'Saturday Service' }));
+  });
+
+  it('confirms Service deactivation and preserves the inactive status in the directory', async () => {
+    const user = userEvent.setup();
+    mockServicesDirectory
+      .mockResolvedValueOnce([{ id: 's1', name: 'Sunday Service', isActive: true, governors: [] }])
+      .mockResolvedValueOnce([{ id: 's1', name: 'Sunday Service', isActive: false, governors: [] }]);
+    render(<AdminOrgUnitsDirectory kind="services" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Deactivate' }));
+    expect(screen.getByText(/Existing records remain available/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm deactivate' }));
+    await waitFor(() => {
+      expect(mockServiceDeactivate).toHaveBeenCalledWith('test-token', 's1');
+      expect(screen.getAllByText('Inactive').length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('explains that active Governors block Service deactivation', async () => {
+    mockServicesDirectory.mockResolvedValue([{ id: 's1', name: 'Sunday Service', isActive: true, governors: [{ id: 'g1', displayName: 'Governor One', isActive: true, area: { id: 'a1', name: 'North' }, bacentas: [] }] }]);
+    render(<AdminOrgUnitsDirectory kind="services" />);
+
+    await screen.findByRole('heading', { name: 'Sunday Service' });
+    expect(screen.getByRole('button', { name: 'Deactivate' })).toBeDisabled();
+    expect(screen.getByText(/Deactivate is unavailable while 1 active Governor/)).toBeInTheDocument();
+    expect(mockServiceDeactivate).not.toHaveBeenCalled();
+  });
+
   it('prevents closing a Bacenta while members remain assigned', async () => {
     mockBacentasDirectory.mockResolvedValue([{
       ...bacenta,
@@ -231,5 +332,27 @@ describe('Gatherings administration', () => {
     expect(screen.getByRole('button', { name: 'Close Bacenta' })).toBeDisabled();
     expect(screen.getByText(/Closing is blocked while 2 members/)).toBeInTheDocument();
     expect(mockBacentaDeactivate).not.toHaveBeenCalled();
+  });
+
+  it('reassigns one Bacenta while preserving its member and attendance attachment', async () => {
+    const user = userEvent.setup();
+    const currentGovernor = bacenta.governor!;
+    mockBacentasDirectory.mockResolvedValue([bacenta]);
+    mockGovernorsList.mockResolvedValue([
+      { ...currentGovernor, areaId: 'a1', serviceId: 's1' },
+      { id: 'g2', displayName: 'Governor Two', isActive: true, areaId: 'a1', serviceId: 's1', area: currentGovernor.area, service: currentGovernor.service },
+    ]);
+    render(<AdminBacentasDirectory />);
+
+    await screen.findByRole('heading', { name: 'North Bacenta' });
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByText(/does not move members or attendance records/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Edit Bacenta Governor' }), 'g2');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(mockBacentaUpdate).toHaveBeenCalledWith('test-token', 'b1', {
+      name: 'North Bacenta', governorId: 'g2', expectedName: 'North Bacenta', expectedGovernorId: 'g1',
+    }));
+    expect(screen.getByRole('status')).toHaveTextContent(/Members and attendance remain attached/);
   });
 });

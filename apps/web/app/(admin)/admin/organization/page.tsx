@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { MapPin, Church, UserCheck, Users2, Plus, ChevronRight } from 'lucide-react';
+import { MapPin, Church, UserCheck, Users2, Plus, ChevronRight, Pencil, Check, X, Ban } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import {
   areasApi,
@@ -198,6 +198,7 @@ function CreateGovernorForm({
           <input
             id="governor-name"
             type="text"
+            maxLength={100}
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="e.g. Elder James"
@@ -407,7 +408,22 @@ function ServiceList({ services }: { services: Service[] }) {
   );
 }
 
-function GovernorList({ governors }: { governors: Governor[] }) {
+function GovernorList({ governors, areas, services, onUpdated }: {
+  governors: Governor[];
+  areas: Area[];
+  services: Service[];
+  onUpdated: () => Promise<void>;
+}) {
+  const { accessToken } = useAuth();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [displayName, setDisplayName] = useState('');
+  const [areaId, setAreaId] = useState('');
+  const [serviceId, setServiceId] = useState('');
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
   if (governors.length === 0) {
     return <StateMessage title="No governors" description="No governors have been created yet. Create an area and service first, then add a governor." />;
   }
@@ -420,18 +436,35 @@ function GovernorList({ governors }: { governors: Governor[] }) {
               <th scope="col" className="px-4 py-3 font-semibold text-text-secondary">Name</th>
               <th scope="col" className="hidden px-4 py-3 font-semibold text-text-secondary sm:table-cell">Area</th>
               <th scope="col" className="hidden px-4 py-3 font-semibold text-text-secondary md:table-cell">Service</th>
+              <th scope="col" className="px-4 py-3 font-semibold text-text-secondary">Status and actions</th>
             </tr>
           </thead>
           <tbody>
             {governors.map((gov) => (
               <tr key={gov.id} className="border-b border-border last:border-b-0 hover:bg-bg-subtle/50 transition-colors">
                 <td className="px-4 py-3">
-                  <p className="font-medium text-text-primary">{gov.displayName}</p>
-                  {/* Show area/service inline on mobile */}
-                  <div className="mt-1 flex flex-wrap gap-1 sm:hidden">
-                    {gov.area && <Badge variant="neutral">{gov.area.name}</Badge>}
-                    {gov.service && <Badge variant="neutral">{gov.service.name}</Badge>}
-                  </div>
+                  {editingId === gov.id ? (
+                    <div className="grid min-w-[210px] gap-2">
+                      <input aria-label="Governor name" maxLength={100} value={displayName} onChange={(event) => setDisplayName(event.target.value)} className="h-10 rounded-sm border border-border px-3 text-sm" />
+                      <select aria-label="Governor Area" value={areaId} onChange={(event) => setAreaId(event.target.value)} className="h-10 rounded-sm border border-border bg-white px-3 text-sm">
+                        {areas.filter((area) => area.isActive !== false || area.id === gov.areaId).map((area) => <option key={area.id} value={area.id}>{area.name}{area.isActive === false ? ' (inactive)' : ''}</option>)}
+                      </select>
+                      <select aria-label="Governor Service" value={serviceId} onChange={(event) => setServiceId(event.target.value)} className="h-10 rounded-sm border border-border bg-white px-3 text-sm">
+                        {[...services, ...(gov.service && !services.some((service) => service.id === gov.serviceId) ? [gov.service] : [])]
+                          .filter((service, index, all) => all.findIndex((candidate) => candidate.id === service.id) === index)
+                          .map((service) => <option key={service.id} value={service.id}>{service.name}{service.isActive === false ? ' (inactive)' : ''}</option>)}
+                      </select>
+                      {(areaId !== gov.areaId || serviceId !== gov.serviceId) && ((gov._count?.bacentas ?? 0) + (gov._count?.users ?? 0) > 0) && <p className="text-xs text-text-secondary">Reassignment changes the current organizational scope for {gov._count?.bacentas ?? 0} active Bacentas and {gov._count?.users ?? 0} active Governor accounts. Existing history remains recorded.</p>}
+                    </div>
+                  ) : (
+                    <>
+                      <p className="font-medium text-text-primary">{gov.displayName}</p>
+                      <div className="mt-1 flex flex-wrap gap-1 sm:hidden">
+                        {gov.area && <Badge variant="neutral">{gov.area.name}</Badge>}
+                        {gov.service && <Badge variant="neutral">{gov.service.name}</Badge>}
+                      </div>
+                    </>
+                  )}
                 </td>
                 <td className="hidden px-4 py-3 sm:table-cell">
                   {gov.area ? (
@@ -447,11 +480,54 @@ function GovernorList({ governors }: { governors: Governor[] }) {
                     <span className="text-text-secondary/50">—</span>
                   )}
                 </td>
+                <td className="px-4 py-3">
+                  <div className="flex min-w-[180px] flex-col gap-2">
+                    <Badge variant={gov.isActive === false ? 'neutral' : 'success'}>{gov.isActive === false ? 'Inactive' : 'Active'}</Badge>
+                    {editingId === gov.id ? (
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" disabled={!displayName.trim() || saving} onClick={async () => {
+                          if (!accessToken) return;
+                          setSaving(true); setError(null); setMessage(null);
+                          try {
+                            await governorsApi.update(accessToken, gov.id, { displayName: displayName.trim(), areaId, serviceId });
+                            setEditingId(null); setMessage('Governor updated; organizational history was retained.'); await onUpdated();
+                          } catch (failure) { setError(failure instanceof ApiError ? failure.message : 'Could not update this Governor.'); }
+                          finally { setSaving(false); }
+                        }} className="inline-flex h-9 items-center gap-1 rounded-[8px] bg-primary px-3 text-xs font-semibold text-white disabled:opacity-50"><Check size={14} /> Save changes</button>
+                        <button type="button" onClick={() => { setEditingId(null); setError(null); }} className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-border px-3 text-xs font-semibold"><X size={14} /> Cancel</button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" onClick={() => { setEditingId(gov.id); setDisplayName(gov.displayName); setAreaId(gov.areaId); setServiceId(gov.serviceId); setConfirmId(null); setError(null); setMessage(null); }} className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-border px-3 text-xs font-semibold"><Pencil size={14} /> Edit</button>
+                        {gov.isActive !== false && <button type="button" disabled={saving || (gov._count?.bacentas ?? 0) + (gov._count?.users ?? 0) > 0} title={(gov._count?.bacentas ?? 0) + (gov._count?.users ?? 0) > 0 ? 'Active Bacentas or Governor accounts must be reassigned, closed or deactivated first.' : undefined} onClick={() => { setConfirmId(confirmId === gov.id ? null : gov.id); setError(null); }} className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-[#F0D8D6] px-3 text-xs font-semibold text-danger disabled:cursor-not-allowed disabled:opacity-50"><Ban size={14} /> Deactivate</button>}
+                      </div>
+                    )}
+                    {gov.isActive !== false && (gov._count?.bacentas ?? 0) + (gov._count?.users ?? 0) > 0 && <p className="max-w-[260px] text-xs text-text-secondary">Deactivate is blocked by {gov._count?.bacentas ?? 0} active Bacenta{(gov._count?.bacentas ?? 0) === 1 ? '' : 's'} and {gov._count?.users ?? 0} active Governor account{(gov._count?.users ?? 0) === 1 ? '' : 's'}. Reassign or close Bacentas and deactivate or reassign accounts first.</p>}
+                    {confirmId === gov.id && <div className="rounded-[8px] bg-[#FFF5F4] p-3">
+                      <p className="mb-2 text-xs text-text-primary">Deactivate {gov.displayName}? The Governor and inactive historical links remain available.</p>
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => setConfirmId(null)} className="h-8 rounded-[7px] border border-border bg-white px-2 text-xs">Cancel</button>
+                        <button type="button" disabled={saving} onClick={async () => {
+                          if (!accessToken) return;
+                          setSaving(true); setError(null); setMessage(null);
+                          try {
+                            await governorsApi.deactivate(accessToken, gov.id);
+                            setConfirmId(null); setMessage('Governor deactivated. Historical relationships remain intact.'); await onUpdated();
+                          } catch (failure) { setError(failure instanceof ApiError ? failure.message : 'Could not deactivate this Governor.'); }
+                          finally { setSaving(false); }
+                        }} className="h-8 rounded-[7px] bg-danger px-2 text-xs font-semibold text-white disabled:opacity-50">Confirm deactivate</button>
+                      </div>
+                    </div>}
+                    {error && editingId === gov.id && <p role="alert" className="text-xs text-danger">{error}</p>}
+                    {error && confirmId === gov.id && <p role="alert" className="text-xs text-danger">{error}</p>}
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {message && <p role="status" className="px-4 py-3 text-sm text-success">{message}</p>}
     </Card>
   );
 }
@@ -699,7 +775,7 @@ export default function OrganizationPage() {
 
           {activeTab === 'areas' && <AreaList areas={areas} />}
           {activeTab === 'services' && <ServiceList services={services} />}
-          {activeTab === 'governors' && <GovernorList governors={governors} />}
+          {activeTab === 'governors' && <GovernorList governors={governors} areas={areas} services={services} onUpdated={fetchAll} />}
           {activeTab === 'bacentas' && <BacentaList bacentas={bacentas} />}
         </>
       )}

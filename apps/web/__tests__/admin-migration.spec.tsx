@@ -6,7 +6,7 @@ jest.mock('@/lib/auth-context', () => ({ useAuth: () => ({ accessToken: 'token' 
 jest.mock('@/lib/api-client', () => ({
   ApiError: class ApiError extends Error { constructor(public status: number, message: string) { super(message); } },
   migrationApi: {
-    listBatches: jest.fn(), startDryRun: jest.fn(), getBatch: jest.fn(), listItems: jest.fn(),
+    listBatches: jest.fn(), startDryRun: jest.fn(), uploadWorkbook: jest.fn(), getBatch: jest.fn(), listItems: jest.fn(),
     resolveItem: jest.fn(), approveImport: jest.fn(),
   },
 }));
@@ -184,15 +184,33 @@ describe('Super Admin migration page', () => {
     expect(api.listItems).toHaveBeenLastCalledWith('token', 'batch-1', { page: 1, pageSize: 100 });
   }, 20000);
 
-  it('starts a dry-run, displays its report, and selects the returned batch', async () => {
+  it('uploads a selected workbook, displays its report, and selects the returned batch', async () => {
     setup();
-    api.startDryRun.mockResolvedValue({ batchId: 'batch-1', report: { sourceFile: 'records.xlsx', generatedAt: '2026-12-01T10:00:00Z', totalRecordsDiscovered: 1, countsByStatus: { NEEDS_REVIEW: 1 }, dataConflicts: [], generatedIds: [] } });
+    api.uploadWorkbook.mockResolvedValue({ batchId: 'batch-1', report: { sourceFile: 'records.xlsx', generatedAt: '2026-12-01T10:00:00Z', totalRecordsDiscovered: 1, countsByStatus: { NEEDS_REVIEW: 1 }, dataConflicts: [], generatedIds: [] } });
     render(<MigrationPage />);
     await screen.findAllByText('Ama Example');
-    fireEvent.click(screen.getByRole('button', { name: 'Start dry-run' }));
+    fireEvent.change(screen.getByLabelText(/Excel workbook/), { target: { files: [new File(['synthetic'], 'records.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload and validate' }));
     expect(await screen.findByText(/Dry-run completed/)).toBeInTheDocument();
     expect(screen.getByText('Latest dry-run report')).toBeInTheDocument();
-    expect(api.startDryRun).toHaveBeenCalledWith('token');
+    expect(api.uploadWorkbook).toHaveBeenCalledWith('token', expect.objectContaining({ name: 'records.xlsx' }), expect.any(AbortSignal), expect.any(Function));
+  });
+
+  it('rejects unsupported and oversized workbooks in the browser before upload', async () => {
+    setup();
+    render(<MigrationPage />);
+    const input = screen.getByLabelText(/Excel workbook/);
+    fireEvent.change(input, { target: { files: [new File(['synthetic'], 'records.xls')] } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('.xlsx extension');
+    expect(api.uploadWorkbook).not.toHaveBeenCalled();
+  });
+
+  it('rejects an oversized workbook before upload', async () => {
+    setup();
+    render(<MigrationPage />);
+    fireEvent.change(screen.getByLabelText(/Excel workbook/), { target: { files: [new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.xlsx')] } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('10 MiB upload limit');
+    expect(api.uploadWorkbook).not.toHaveBeenCalled();
   });
 
   it('resolves a review item with notes and refreshes batch state', async () => {

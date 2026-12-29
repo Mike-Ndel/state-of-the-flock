@@ -106,12 +106,14 @@ export class AttendanceService {
 
     const sundayDate = new Date(dto.sundayDate);
 
-    const existing = await this.prisma.attendanceSession.findUnique({
+    // The compound unique key makes this safe under concurrent opens too. The
+    // empty update is deliberate: retries return the existing workflow state
+    // without resetting submitted/reviewed records or metadata.
+    return this.prisma.attendanceSession.upsert({
       where: { bacentaId_sundayDate: { bacentaId: dto.bacentaId, sundayDate } },
+      create: { bacentaId: dto.bacentaId, sundayDate, status: 'OPEN' },
+      update: {},
     });
-    if (existing) return existing;
-
-    return this.prisma.attendanceSession.create({ data: { bacentaId: dto.bacentaId, sundayDate, status: 'OPEN' } });
   }
 
   async findSessionForUser(sessionId: string, actor: AuthenticatedUser) {

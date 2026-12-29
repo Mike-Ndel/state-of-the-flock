@@ -1,7 +1,7 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { Ban, Check, Pencil, Plus, Search, X } from 'lucide-react';
+import { Ban, Check, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { LoadingState, StateMessage } from '@/components/ui/StateMessage';
 import { useAuth } from '@/lib/auth-context';
@@ -66,6 +66,7 @@ export function AdminOrgUnitsDirectory({ kind }: { kind: DirectoryKind }) {
   const [editingName, setEditingName] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -147,6 +148,22 @@ export function AdminOrgUnitsDirectory({ kind }: { kind: DirectoryKind }) {
     }
   }
 
+  async function deleteArea(area: Area) {
+    if (!accessToken || kind !== 'areas' || deleteConfirmId !== area.id || savingId) return;
+    setSavingId(area.id);
+    setMutationError(null);
+    try {
+      await areasApi.delete(accessToken, area.id);
+      setDeleteConfirmId(null);
+      setMessage('Area deleted. Audit history remains available.');
+      await load();
+    } catch (failure) {
+      setMutationError(failure instanceof ApiError ? failure.message : 'Could not delete this Area.');
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   const label = kind === 'areas' ? 'Area' : 'Service';
 
   return (
@@ -204,6 +221,10 @@ export function AdminOrgUnitsDirectory({ kind }: { kind: DirectoryKind }) {
                 : (item as ChurchService).governors?.filter(isActive).length ?? 0;
               const dependentUsers = kind === 'areas' ? (item as Area).users?.length ?? 0 : 0;
               const hasDependents = activeDependents + dependentUsers > 0;
+              const area = kind === 'areas' ? item as Area : null;
+              const allGovernors = area?._count?.governors ?? area?.governors?.length ?? 0;
+              const allScopedUsers = area?._count?.users ?? area?.users?.length ?? 0;
+              const deleteBlocked = allGovernors > 0 || allScopedUsers > 0;
               return (
                 <article key={item.id} className="rounded-[14px] border border-[#EBE7E4] bg-white p-4 shadow-[0_1px_2px_rgba(28,20,16,0.04)] sm:p-5">
                   <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
@@ -230,9 +251,11 @@ export function AdminOrgUnitsDirectory({ kind }: { kind: DirectoryKind }) {
                           <button type="button" onClick={() => { setDeactivatingId(deactivatingId === item.id ? null : item.id); setMutationError(null); }} disabled={hasDependents} title={hasDependents ? 'Active dependent records must be reassigned or deactivated first.' : undefined} className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-[#F0D8D6] bg-white px-3 text-xs font-semibold text-danger hover:bg-[#FFF5F4] disabled:cursor-not-allowed disabled:opacity-50"><Ban size={14} /> Deactivate</button>
                         </>
                       ) : null}
+                      {area && editingId !== item.id && <button type="button" onClick={() => { setDeleteConfirmId(deleteConfirmId === item.id ? null : item.id); setMutationError(null); setDeactivatingId(null); }} disabled={deleteBlocked} title={deleteBlocked ? 'Linked Governors or scoped accounts prevent deletion.' : undefined} className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-[#F0D8D6] bg-white px-3 text-xs font-semibold text-danger hover:bg-[#FFF5F4] disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={14} /> Delete Area</button>}
                     </div>
                   </div>
                   {hasDependents && isActive(item) && <p className="mt-3 text-xs text-text-secondary">Deactivate is unavailable while {activeDependents} active Governor{activeDependents === 1 ? '' : 's'}{dependentUsers ? ` and ${dependentUsers} active Overseer account${dependentUsers === 1 ? '' : 's'}` : ''} still depend on this {label.toLocaleLowerCase()}.</p>}
+                  {area && deleteBlocked && <p className="mt-3 text-xs text-text-secondary" aria-label={`Area deletion restriction for ${area.name}`}>Deletion is unavailable while {allGovernors ? `${allGovernors} linked Governor${allGovernors === 1 ? '' : 's'}` : ''}{allGovernors && allScopedUsers ? ' and ' : ''}{allScopedUsers ? `${allScopedUsers} scoped account${allScopedUsers === 1 ? '' : 's'}` : ''} remain. These links may retain Bacentas, members, attendance, follow-ups, and organization history. Deactivate the Area instead; linked records will be preserved.</p>}
                   {deactivatingId === item.id && (
                     <div className="mt-4 flex flex-col gap-3 rounded-[10px] bg-[#FFF5F4] p-3 sm:flex-row sm:items-center sm:justify-between">
                       <p className="text-xs text-text-primary">Deactivate <b>{item.name}</b>? Existing records remain available; new assignments will be blocked.</p>
@@ -242,8 +265,18 @@ export function AdminOrgUnitsDirectory({ kind }: { kind: DirectoryKind }) {
                       </div>
                     </div>
                   )}
+                  {deleteConfirmId === item.id && area && !deleteBlocked && (
+                    <div className="mt-4 flex flex-col gap-3 rounded-[10px] bg-[#FFF5F4] p-3 sm:flex-row sm:items-center sm:justify-between">
+                      <p className="text-xs text-text-primary">Delete <b>{area.name}</b>? This is permanent. Existing audit history remains, and no linked records will be deleted.</p>
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => { setDeleteConfirmId(null); setMutationError(null); }} className="h-9 rounded-[8px] border border-[#E6E0DC] bg-white px-3 text-xs font-semibold">Cancel</button>
+                        <button type="button" onClick={() => void deleteArea(area)} disabled={savingId === item.id} className="h-9 rounded-[8px] bg-danger px-3 text-xs font-semibold text-white disabled:opacity-50">{savingId === item.id ? 'Deleting…' : 'Confirm delete'}</button>
+                      </div>
+                    </div>
+                  )}
                   {mutationError && editingId === item.id && <p role="alert" className="mt-3 text-sm text-danger">{mutationError}</p>}
                   {mutationError && deactivatingId === item.id && <p role="alert" className="mt-3 text-sm text-danger">{mutationError}</p>}
+                  {mutationError && deleteConfirmId === item.id && <p role="alert" className="mt-3 text-sm text-danger">{mutationError}</p>}
                 </article>
               );
             })}

@@ -1,6 +1,9 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { readFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { basename, join } from 'path';
 import { runDryRun, ClassifiedPersonRecord } from '@stf/migration-pipeline';
 import { PrismaService } from '../prisma/prisma.service';
 import { StartDryRunDto } from './dto/start-dry-run.dto';
@@ -8,6 +11,15 @@ import { ResolveReviewItemDto } from './dto/resolve-review-item.dto';
 import { isImportEligible } from './eligibility';
 
 const DEFAULT_SOURCE_FILE = process.env.MIGRATION_SOURCE_FILE_PATH ?? '';
+export const MAX_MIGRATION_WORKBOOK_BYTES = 10 * 1024 * 1024;
+
+function safeWorkbookName(originalName: string): string {
+  const name = basename(originalName.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!name || !name.toLowerCase().endsWith('.xlsx')) {
+    throw new BadRequestException('Select a valid .xlsx workbook.');
+  }
+  return name.slice(-180);
+}
 
 function matchesImportedSourceIdentity(existingPerson: any, candidate: any, sourceFingerprint: string | null): boolean {
   const sourceRef = existingPerson.sourceRef;
@@ -73,36 +85,79 @@ export class MigrationService {
       throw new BadRequestException('No source file path provided and no MIGRATION_SOURCE_FILE_PATH configured.');
     }
 
+    const parsed = runDryRun(filePath);
     const sourceFingerprint = createHash('sha256').update(readFileSync(filePath)).digest('hex');
-    const { report, classifiedRecords } = runDryRun(filePath);
+    return this.persistDryRun(parsed, filePath, sourceFingerprint, actorId);
+  }
 
-    const batch = await this.prisma.migrationBatch.create({ data: { sourceFile: filePath, sourceFingerprint, status: 'AWAITING_REVIEW' } });
+  async startDryRunFromUpload(file: { originalname: string; buffer: Buffer; size?: number } | undefined, actorId: string) {
+    if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+      throw new BadRequestException('Choose a non-empty .xlsx workbook to upload.');
+    }
+    if (file.buffer.length > MAX_MIGRATION_WORKBOOK_BYTES) {
+      throw new BadRequestException('Workbook exceeds the 10 MiB upload limit.');
+    }
+    const sourceFile = safeWorkbookName(file.originalname);
+    // XLSX is a ZIP container. Reject obvious non-workbooks before writing any temporary file.
+    if (file.buffer.length < 4 || file.buffer[0] !== 0x50 || file.buffer[1] !== 0x4b) {
+      throw new BadRequestException('The selected file is not a valid .xlsx workbook.');
+    }
 
-    await this.prisma.migrationReviewItem.createMany({
-      data: classifiedRecords.map((r: ClassifiedPersonRecord) => ({
-        batchId: batch.id,
-        recordType: 'PERSON',
-        status: r.status,
-        sourceRef: { worksheet: r.source.worksheet, rowNumber: r.source.rowNumber, recordKey: r.recordKey },
-        candidateData: r as unknown as object,
-      })),
+    const temporaryDirectory = await mkdtemp(join(tmpdir(), 'stf-migration-'));
+    const temporaryPath = join(temporaryDirectory, 'source.xlsx');
+    try {
+      await writeFile(temporaryPath, file.buffer, { flag: 'wx', mode: 0o600 });
+      // Parse before creating a batch so malformed workbooks do not leave empty history rows.
+      let parsed: ReturnType<typeof runDryRun>;
+      try {
+        parsed = runDryRun(temporaryPath);
+      } catch {
+        throw new BadRequestException('The workbook could not be read. Check its Excel structure and try again.');
+      }
+      const sourceFingerprint = createHash('sha256').update(file.buffer).digest('hex');
+      return await this.persistDryRun(parsed, sourceFile, sourceFingerprint, actorId);
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  }
+
+  private async persistDryRun(
+    parsed: ReturnType<typeof runDryRun>,
+    sourceFile: string,
+    sourceFingerprint: string,
+    actorId: string,
+  ) {
+    const { report: pipelineReport, classifiedRecords } = parsed;
+    const report = { ...pipelineReport, sourceFile };
+    return this.prisma.$transaction(async (tx: any) => {
+      const batch = await tx.migrationBatch.create({ data: { sourceFile, sourceFingerprint, status: 'AWAITING_REVIEW' } });
+
+      await tx.migrationReviewItem.createMany({
+        data: classifiedRecords.map((r: ClassifiedPersonRecord) => ({
+          batchId: batch.id,
+          recordType: 'PERSON',
+          status: r.status,
+          sourceRef: { worksheet: r.source.worksheet, rowNumber: r.source.rowNumber, recordKey: r.recordKey },
+          candidateData: r as unknown as object,
+        })),
+      });
+
+      await tx.migrationReviewItem.createMany({
+        data: report.bacentaCandidatePairs.map((p) => ({
+          batchId: batch.id,
+          recordType: 'BACENTA_PAIR',
+          status: p.status === 'CONFIRMED' ? 'CONFIRMED' : 'NEEDS_REVIEW',
+          sourceRef: { bacentaA: p.bacentaA, bacentaB: p.bacentaB },
+          candidateData: p as unknown as object,
+        })),
+      });
+
+      await tx.auditLog.create({
+        data: { userId: actorId, action: 'MIGRATION_DRY_RUN_STARTED', entityType: 'MigrationBatch', entityId: batch.id, metadata: { sourceFile, totalRecords: report.totalRecordsDiscovered } },
+      });
+
+      return { batchId: batch.id, report };
     });
-
-    await this.prisma.migrationReviewItem.createMany({
-      data: report.bacentaCandidatePairs.map((p) => ({
-        batchId: batch.id,
-        recordType: 'BACENTA_PAIR',
-        status: p.status === 'CONFIRMED' ? 'CONFIRMED' : 'NEEDS_REVIEW',
-        sourceRef: { bacentaA: p.bacentaA, bacentaB: p.bacentaB },
-        candidateData: p as unknown as object,
-      })),
-    });
-
-    await this.prisma.auditLog.create({
-      data: { userId: actorId, action: 'MIGRATION_DRY_RUN_STARTED', entityType: 'MigrationBatch', entityId: batch.id, metadata: { sourceFile: filePath, totalRecords: report.totalRecordsDiscovered } },
-    });
-
-    return { batchId: batch.id, report };
   }
 
   async listBatches() {

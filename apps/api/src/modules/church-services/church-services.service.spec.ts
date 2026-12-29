@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ChurchServicesService } from './church-services.service';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 
@@ -44,6 +44,15 @@ describe('ChurchServicesService', () => {
     expect(result.name).toBe('Sunday');
   });
 
+  it('rejects blank and duplicate Service names with a clear error', async () => {
+    const { prisma } = makePrisma();
+    const service = new ChurchServicesService(prisma);
+    await expect(service.create({ name: '   ' }, admin.userId)).rejects.toThrow(BadRequestException);
+    prisma.service.findUnique.mockResolvedValueOnce({ id: 'service-1', name: 'Sunday' });
+    await expect(service.create({ name: ' Sunday ' }, admin.userId)).rejects.toThrow('A Service named "Sunday" already exists.');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('renames a Service and records the old and new names', async () => {
     const { prisma, tx } = makePrisma();
     prisma.service.findUnique.mockResolvedValueOnce({ id: 'service-1', name: 'Old service', isActive: true }).mockResolvedValueOnce(null);
@@ -54,6 +63,17 @@ describe('ChurchServicesService', () => {
     expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'SERVICE_UPDATED', metadata: { previousName: 'Old service', name: 'New service' } }),
     }));
+  });
+
+  it('rejects missing Services and duplicate rename targets without changing records', async () => {
+    const { prisma, tx } = makePrisma();
+    const service = new ChurchServicesService(prisma);
+    prisma.service.findUnique.mockResolvedValueOnce(null);
+    await expect(service.update('missing', { name: 'New' }, admin.userId)).rejects.toThrow(NotFoundException);
+    prisma.service.findUnique.mockResolvedValueOnce({ id: 'service-1', name: 'Sunday', isActive: true })
+      .mockResolvedValueOnce({ id: 'service-2', name: 'Evening' });
+    await expect(service.update('service-1', { name: 'Evening' }, admin.userId)).rejects.toThrow(ConflictException);
+    expect(tx.service.update).not.toHaveBeenCalled();
   });
 
   it('prevents deactivation while an active Governor depends on the Service', async () => {
@@ -76,6 +96,18 @@ describe('ChurchServicesService', () => {
     expect(result.isActive).toBe(false);
     expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'SERVICE_DEACTIVATED', entityId: 'service-1' }),
+    }));
+  });
+
+  it('keeps inactive Governor history while deactivating the Service', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.service.findUnique.mockResolvedValueOnce({
+      id: 'service-1', name: 'Sunday', isActive: true, governors: [],
+    });
+    await new ChurchServicesService(prisma).deactivate('service-1', admin.userId);
+    expect(tx.service.update).toHaveBeenCalledWith({ where: { id: 'service-1' }, data: { isActive: false } });
+    expect(tx.service.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      include: { governors: { where: { isActive: true }, select: { id: true } } },
     }));
   });
 

@@ -94,6 +94,16 @@ describe('DashboardService', () => {
       expect(fakePrisma.person.count).not.toHaveBeenCalled();
     });
 
+    it('rejects a Super Admin token with a non-global organizational scope before querying data', async () => {
+      const fakePrisma: any = makeFakePrisma();
+      const service = new DashboardService(fakePrisma, makeFakeAuditService() as any);
+      const scopedAdmin: AuthenticatedUser = { ...superAdmin, scope: { type: 'AREA', areaId: 'area-1' } };
+
+      await expect(service.getAdminSummary(scopedAdmin, { weekStart: '2026-07-20' })).rejects.toThrow('restricted to Super Admin');
+      expect(fakePrisma.person.count).not.toHaveBeenCalled();
+      expect(fakePrisma.$queryRaw).not.toHaveBeenCalled();
+    });
+
     it('uses the selected Monday and derives the current week from one attendance aggregate', async () => {
       const fakePrisma: any = makeFakePrisma({
         person: { count: jest.fn().mockResolvedValueOnce(125).mockResolvedValueOnce(4) },

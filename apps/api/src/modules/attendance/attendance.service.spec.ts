@@ -22,6 +22,7 @@ function makeFakePrisma(overrides: any = {}) {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       groupBy: jest.fn().mockResolvedValue([]),
+      upsert: jest.fn(async ({ create }: any) => ({ id: 'sess-1', ...create })),
       create: jest.fn(async ({ data }: any) => ({ id: 'sess-1', ...data })),
       update: jest.fn(async ({ data }: any) => ({ id: 'sess-1', ...data })),
     },
@@ -67,10 +68,16 @@ describe('AttendanceService', () => {
 
     it('is idempotent — returns the existing session instead of creating a duplicate', async () => {
       const fakePrisma: any = makeFakePrisma();
-      fakePrisma.attendanceSession.findUnique.mockResolvedValueOnce({ id: 'existing-sess', bacentaId: 'bac-A', sundayDate: new Date('2026-08-16'), status: 'OPEN' });
+      fakePrisma.attendanceSession.upsert.mockResolvedValueOnce({ id: 'existing-sess', bacentaId: 'bac-A', sundayDate: new Date('2026-08-16'), status: 'REVIEWED', reviewNotes: 'approved' });
       const service = new AttendanceService(fakePrisma);
       const result = await service.openSession({ bacentaId: 'bac-A', sundayDate: '2026-08-16' }, governorAtBacentaA);
       expect(result.id).toBe('existing-sess');
+      expect(result.status).toBe('REVIEWED');
+      expect(fakePrisma.attendanceSession.upsert).toHaveBeenCalledWith({
+        where: { bacentaId_sundayDate: { bacentaId: 'bac-A', sundayDate: new Date('2026-08-16') } },
+        create: { bacentaId: 'bac-A', sundayDate: new Date('2026-08-16'), status: 'OPEN' },
+        update: {},
+      });
       expect(fakePrisma.attendanceSession.create).not.toHaveBeenCalled();
     });
   });
@@ -108,6 +115,17 @@ describe('AttendanceService', () => {
       expect(fakePrisma.attendanceRecord.upsert).toHaveBeenCalledTimes(1);
       expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
       expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
+    });
+
+    it('rejects duplicate people in one request before any attendance record can be overwritten', async () => {
+      const fakePrisma: any = makeFakePrisma();
+      fakePrisma.attendanceSession.findUnique.mockResolvedValueOnce(sessionFixture('OPEN'));
+      const service = new AttendanceService(fakePrisma);
+      await expect(service.recordAttendance('sess-1', { marks: [
+        { personId: 'p1', present: true },
+        { personId: 'p1', present: false },
+      ] }, governorAtBacentaA)).rejects.toThrow(BadRequestException);
+      expect(fakePrisma.attendanceRecord.upsert).not.toHaveBeenCalled();
     });
   });
 

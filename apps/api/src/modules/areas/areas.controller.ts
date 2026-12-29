@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { AreasService } from './areas.service';
 import { CreateAreaDto } from './dto/create-area.dto';
 import { UpdateAreaDto } from './dto/update-area.dto';
@@ -42,5 +42,11 @@ export class AreasController {
   @RequirePermissions('area:manage')
   deactivate(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.areasService.deactivate(id, user.userId);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('area:manage')
+  delete(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.areasService.delete(id, user.userId);
   }
 }

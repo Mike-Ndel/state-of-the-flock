@@ -41,11 +41,12 @@ function emitTokensUpdated() {
 async function rawRequest(path: string, options: RequestOptions = {}, tokenOverride?: string) {
   const { accessToken, skipRefresh: _skipRefresh, headers, ...rest } = options;
   const token = tokenOverride ?? accessToken;
+  const isMultipart = typeof FormData !== 'undefined' && rest.body instanceof FormData;
   return fetch(`${API_BASE_URL}${path}`, {
     ...rest,
     credentials: 'include',
     headers: {
-      'Content-Type': 'application/json',
+      ...(!isMultipart ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
@@ -125,6 +126,69 @@ async function requestText(path: string, options: RequestOptions = {}): Promise<
     throw new ApiError(res.status, body.message ?? 'Request failed.');
   }
   return res.text();
+}
+
+function uploadMultipart<T>(path: string, body: FormData, accessToken: string, signal?: AbortSignal, onProgress?: (percent: number) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let xhr: XMLHttpRequest | null = null;
+    let settled = false;
+    const cleanup = () => signal?.removeEventListener('abort', abortRequest);
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const abortRequest = () => {
+      xhr?.abort();
+      fail(new DOMException('Upload cancelled.', 'AbortError'));
+    };
+    if (signal?.aborted) {
+      fail(new DOMException('Upload cancelled.', 'AbortError'));
+      return;
+    }
+    signal?.addEventListener('abort', abortRequest, { once: true });
+
+    const send = (token: string, allowRefresh: boolean) => {
+      xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE_URL}${path}`);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) onProgress?.(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      };
+      xhr.onload = async () => {
+        if (xhr?.status === 401 && allowRefresh) {
+          try {
+            const latestToken = getAccessToken();
+            const refreshedToken = latestToken && latestToken !== token ? latestToken : await refreshAccessToken();
+            if (!settled) send(refreshedToken, false);
+          } catch (error) { fail(error); }
+          return;
+        }
+        if (!xhr || settled) return;
+        if (xhr.status < 200 || xhr.status >= 300) {
+          let message = xhr.statusText || 'Request failed.';
+          try { message = JSON.parse(xhr.responseText)?.message ?? message; } catch { /* retain HTTP status text */ }
+          fail(new ApiError(xhr.status, Array.isArray(message) ? message.join(', ') : String(message)));
+          return;
+        }
+        try {
+          const result = JSON.parse(xhr.responseText) as T;
+          settled = true;
+          cleanup();
+          resolve(result);
+        } catch {
+          fail(new ApiError(502, 'Upload returned an invalid response.'));
+        }
+      };
+      xhr.onerror = () => fail(new ApiError(0, 'Network error while uploading the workbook.'));
+      xhr.onabort = () => fail(new DOMException('Upload cancelled.', 'AbortError'));
+      xhr.send(body);
+    };
+
+    send(accessToken, true);
+  });
 }
 
 async function parseResponse<T>(res: Response): Promise<T> {
@@ -499,6 +563,7 @@ export interface Governor {
   areaId: string;
   serviceId: string;
   isActive?: boolean;
+  _count?: { bacentas: number; users: number };
   area?: { id: string; name: string; isActive?: boolean };
   service?: { id: string; name: string; isActive?: boolean };
 }
@@ -508,6 +573,10 @@ export const governorsApi = {
   get: (accessToken: string, id: string) => request<Governor>(`/governors/${id}`, { accessToken }),
   create: (accessToken: string, dto: { displayName: string; areaId: string; serviceId: string }) =>
     request<Governor>('/governors', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
+  update: (accessToken: string, id: string, dto: { displayName?: string; areaId?: string; serviceId?: string }) =>
+    request<Governor>(`/governors/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
+  deactivate: (accessToken: string, id: string) =>
+    request<Governor>(`/governors/${id}/deactivate`, { method: 'POST', accessToken }),
 };
 
 export interface Bacenta {
@@ -540,7 +609,7 @@ export const bacentasApi = {
   get: (accessToken: string, id: string) => request<Bacenta>(`/bacentas/${id}`, { accessToken }),
   create: (accessToken: string, dto: { name: string; governorId: string }) =>
     request<Bacenta>('/bacentas', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
-  update: (accessToken: string, id: string, dto: { name?: string; governorId?: string }) =>
+  update: (accessToken: string, id: string, dto: { name?: string; governorId?: string; expectedName: string; expectedGovernorId: string }) =>
     request<Bacenta>(`/bacentas/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
   deactivate: (accessToken: string, id: string) =>
     request<Bacenta>(`/bacentas/${id}/deactivate`, { method: 'POST', accessToken }),
@@ -550,6 +619,7 @@ export interface Area {
   id: string;
   name: string;
   isActive?: boolean;
+  _count?: { governors: number; users: number };
   governors?: {
     id: string;
     displayName: string;
@@ -567,6 +637,8 @@ export const areasApi = {
     request<Area>(`/areas/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
   deactivate: (accessToken: string, id: string) =>
     request<Area>(`/areas/${id}/deactivate`, { method: 'POST', accessToken }),
+  delete: (accessToken: string, id: string) =>
+    request<Area>(`/areas/${id}`, { method: 'DELETE', accessToken }),
 };
 
 export interface ChurchService {
@@ -684,6 +756,11 @@ export interface MigrationImportResult {
 
 export const migrationApi = {
   listBatches: (accessToken: string) => request<MigrationBatchSummary[]>('/migration/batches', { accessToken }),
+  uploadWorkbook: (accessToken: string, file: File, signal?: AbortSignal, onProgress?: (percent: number) => void) => {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    return uploadMultipart<{ batchId: string; report: unknown }>('/migration/batches/upload', form, accessToken, signal, onProgress);
+  },
   startDryRun: (accessToken: string, sourceFilePath?: string) =>
     request<{ batchId: string; report: unknown }>('/migration/batches', { method: 'POST', accessToken, body: JSON.stringify({ sourceFilePath }) }),
   getBatch: (accessToken: string, batchId: string) => request<MigrationBatchSummary>(`/migration/batches/${batchId}`, { accessToken }),

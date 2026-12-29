@@ -281,6 +281,7 @@ export default function AdminDashboardPage() {
   const [summary, setSummary] = useState<AdminDashboardSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     if (!accessToken) {
@@ -302,7 +303,7 @@ export default function AdminDashboardPage() {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [accessToken, weekStart, trend]);
+  }, [accessToken, weekStart, trend, retryKey]);
 
   if (!profile) return null;
 
@@ -347,7 +348,10 @@ export default function AdminDashboardPage() {
       {error && (
         <div role="alert" className="mb-4 flex items-start gap-2 rounded-[12px] border border-[#FBD8D9] bg-[#FDECEC] p-4 text-sm text-[#8C0D16]">
           <AlertCircle size={17} className="mt-0.5 shrink-0" />
-          <span>{error}</span>
+          <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
+            <span>{error}</span>
+            <button type="button" onClick={() => setRetryKey((value) => value + 1)} className="font-semibold underline underline-offset-2">Try again</button>
+          </div>
         </div>
       )}
       {!summary && loading && <LoadingState label="Loading administration dashboard…" />}

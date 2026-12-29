@@ -136,6 +136,7 @@ describe('Admin landing page', () => {
 
     expect(screen.getByRole('link', { name: /Members/ })).toHaveAttribute('href', '/admin/people');
     expect(screen.getByRole('link', { name: /First Timers/ })).toHaveAttribute('href', '/admin/first-timers');
+    expect(screen.getByRole('link', { name: /Follow-Ups/ })).toHaveAttribute('href', '/admin/follow-ups');
     expect(screen.getByRole('link', { name: /Leaders/ })).toHaveAttribute('href', '/admin/leaders');
   });
 

@@ -150,14 +150,10 @@ export default function AdminAttendanceSessionsPage() {
     setCreateError(null);
     setCreateMessage(null);
     try {
-      const existing = await attendanceApi.list(accessToken, {
-        bacentaId: createBacentaId,
-        dateFrom: `${createDate}T00:00:00.000Z`,
-        dateTo: `${createDate}T23:59:59.999Z`,
-      });
-      const match = existing.find((session) => session.sundayDate.slice(0, 10) === createDate);
-      const session = match ?? await attendanceApi.openSession(accessToken, createBacentaId, createDate);
-      setCreateMessage(match ? 'A session already exists for this Bacenta and date. Opening its current state.' : 'Attendance session opened.');
+      // The API uses the Bacenta/date unique key for atomic, non-overwriting
+      // idempotency, so avoid a racy list-then-create round trip here.
+      const session = await attendanceApi.openSession(accessToken, createBacentaId, createDate);
+      setCreateMessage('Attendance session opened or its current state was resumed.');
       router.push(`/admin/attendance-sessions/${session.id}`);
     } catch (failure) {
       setCreateError(failure instanceof ApiError ? failure.message : 'Could not open the attendance session.');

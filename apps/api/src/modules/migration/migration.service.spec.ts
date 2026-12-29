@@ -1,5 +1,10 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { MigrationService } from './migration.service';
+import { runDryRun } from '@stf/migration-pipeline';
+import { existsSync } from 'fs';
+import * as XLSX from 'xlsx';
+
+jest.mock('@stf/migration-pipeline', () => ({ runDryRun: jest.fn() }));
 
 function makeFakePrisma(overrides: any = {}) {
   const store = {
@@ -12,6 +17,7 @@ function makeFakePrisma(overrides: any = {}) {
     bacentas: [] as any[],
     sourceRefs: [] as any[],
     idLogs: [] as any[],
+    auditLogs: [] as any[],
   };
 
   let idCounter = 0;
@@ -135,7 +141,7 @@ function makeFakePrisma(overrides: any = {}) {
       return data;
     }) },
     personIdGenerationLog: { create: jest.fn(async ({ data }: any) => { store.idLogs.push(data); return data; }) },
-    auditLog: { create: jest.fn().mockResolvedValue({}) },
+    auditLog: { create: jest.fn(async ({ data }: any) => { store.auditLogs.push(data); return data; }) },
     $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn(async (fn: any) => {
       const previousTransaction = transactionTail;
@@ -147,7 +153,7 @@ function makeFakePrisma(overrides: any = {}) {
         items: new Map(Array.from(store.items, ([key, value]) => [key, { ...value }])),
         people: new Map(Array.from(store.people, ([key, value]) => [key, { ...value }])),
         areas: new Map(store.areas), services: new Map(store.services), governors: [...store.governors],
-        bacentas: [...store.bacentas], sourceRefs: [...store.sourceRefs], idLogs: [...store.idLogs],
+        bacentas: [...store.bacentas], sourceRefs: [...store.sourceRefs], idLogs: [...store.idLogs], auditLogs: [...store.auditLogs],
       };
       try {
         return await fn(base);
@@ -212,6 +218,130 @@ function existingPersonFromCandidate(candidate: any, id = 'existing-person', sou
 }
 
 describe('MigrationService', () => {
+  describe('browser workbook upload', () => {
+    it('rejects an empty upload, unsafe extension, and non-XLSX content before creating a batch', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      await expect(service.startDryRunFromUpload(undefined, 'admin-1')).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.startDryRunFromUpload({ originalname: 'members.xls', buffer: Buffer.from('PK\u0003\u0004') }, 'admin-1')).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.startDryRunFromUpload({ originalname: 'members.xlsx', buffer: Buffer.from('not a workbook') }, 'admin-1')).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.migrationBatch.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects uploads above the server-side limit before staging them', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      await expect(service.startDryRunFromUpload({ originalname: 'oversized.xlsx', buffer: Buffer.alloc(10 * 1024 * 1024 + 1) }, 'admin-1')).rejects.toThrow('10 MiB upload limit');
+      expect(prisma.migrationBatch.create).not.toHaveBeenCalled();
+    });
+
+    it('runs the existing dry-run, stores only the safe source basename, fingerprints the upload, and removes temporary bytes', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const payload = Buffer.from('PK\u0003\u0004synthetic workbook bytes');
+      let temporaryPath = '';
+      (runDryRun as jest.Mock).mockImplementationOnce((filePath: string) => {
+        temporaryPath = filePath;
+        expect(existsSync(filePath)).toBe(true);
+        return { report: { sourceFile: filePath, generatedAt: new Date(), totalRecordsDiscovered: 0, countsByStatus: {}, dataConflicts: [], generatedIds: [], bacentaCandidatePairs: [] }, classifiedRecords: [] };
+      });
+
+      const result = await service.startDryRunFromUpload({ originalname: 'C:\\private\\members.xlsx', buffer: payload, size: payload.length }, 'admin-1');
+      const savedBatch = await prisma.migrationBatch.findUnique({ where: { id: result.batchId } });
+
+      expect(savedBatch.sourceFile).toBe('members.xlsx');
+      expect(savedBatch.sourceFingerprint).toBe(require('crypto').createHash('sha256').update(payload).digest('hex'));
+      expect(result.report.sourceFile).toBe('members.xlsx');
+      expect(temporaryPath).not.toContain('private');
+      expect(existsSync(temporaryPath)).toBe(false);
+    });
+
+    it('removes temporary bytes when workbook parsing fails without creating batch history', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      let temporaryPath = '';
+      (runDryRun as jest.Mock).mockImplementationOnce((filePath: string) => { temporaryPath = filePath; throw new Error('bad workbook'); });
+
+      await expect(service.startDryRunFromUpload({ originalname: 'broken.xlsx', buffer: Buffer.from('PK\u0003\u0004bad') }, 'admin-1')).rejects.toThrow('workbook could not be read');
+      expect(existsSync(temporaryPath)).toBe(false);
+      expect(prisma.migrationBatch.create).not.toHaveBeenCalled();
+    });
+
+    it('rolls back the batch and review rows when dry-run audit persistence fails', async () => {
+      const prisma: any = makeFakePrisma();
+      prisma.auditLog.create.mockRejectedValueOnce(new Error('audit storage unavailable'));
+      (runDryRun as jest.Mock).mockReturnValueOnce({
+        report: {
+          sourceFile: 'temporary.xlsx', generatedAt: new Date(), totalRecordsDiscovered: 1,
+          countsByStatus: {}, dataConflicts: [], generatedIds: [],
+          bacentaCandidatePairs: [{ status: 'NEEDS_REVIEW', bacentaA: 'A', bacentaB: 'B' }],
+        },
+        classifiedRecords: [personCandidate()],
+      });
+      const service = new MigrationService(prisma);
+
+      await expect(service.startDryRunFromUpload({
+        originalname: 'members.xlsx', buffer: Buffer.from('PK\\u0003\\u0004synthetic workbook bytes'),
+      }, 'admin-1')).rejects.toThrow('audit storage unavailable');
+
+      expect(prisma.__store.batches.size).toBe(0);
+      expect(prisma.__store.items.size).toBe(0);
+      expect(prisma.__store.auditLogs).toHaveLength(0);
+      expect(prisma.migrationReviewItem.createMany).toHaveBeenCalledTimes(2);
+    });
+
+    it('carries an uploaded dry-run batch through the existing explicit import service', async () => {
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const candidate = personCandidate({ stfCodeRaw: 'STF-94001', status: 'MIGRATION_READY' });
+      (runDryRun as jest.Mock).mockReturnValueOnce({
+        report: { sourceFile: 'temporary-path', generatedAt: new Date(), totalRecordsDiscovered: 1, countsByStatus: { MIGRATION_READY: 1 }, dataConflicts: [], generatedIds: [], bacentaCandidatePairs: [] },
+        classifiedRecords: [candidate],
+      });
+
+      const dryRun = await service.startDryRunFromUpload({ originalname: 'approved-source.xlsx', buffer: Buffer.from('PK\u0003\u0004synthetic workbook') }, 'admin-1');
+      expect(prisma.__store.people.size).toBe(0);
+      const imported = await service.approveAndImport(dryRun.batchId, 'admin-1');
+
+      expect(imported).toMatchObject({ createdCount: 1, completed: true, batchStatus: 'IMPORTED' });
+      expect(prisma.__store.people.has('STF-94001')).toBe(true);
+      expect((await service.getBatch(dryRun.batchId)).sourceFile).toBe('approved-source.xlsx');
+    });
+
+    it('parses a synthetic Excel upload and carries reviewed rows through import without real workbook data', async () => {
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+        ['STATE OF THE FLOCK YDE'], [], ['HOW TO USE IT'], [], ['FULL GOVERNOR / UNIT SCOPE'],
+        ['Area', 'Governor / Unit', 'Service'], ['Synthetic Area', 'Synthetic Governor', 'Synthetic Service'],
+      ]), 'START HERE');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+        ['SYNTHETIC GOVERNOR — TEST ROSTER'],
+        ['Area', 'Synthetic Area', 'Service', 'Synthetic Service'],
+        ['Person ID', 'Full Name', 'Bacenta Group', 'Phone', 'First Timer?'],
+        ['STF-94011', 'Synthetic Person One', 'Synthetic Bacenta', null, null],
+        ['STF-94012', 'Synthetic Person Two', 'Synthetic Bacenta', null, null],
+      ]), 'Synthetic Governor');
+      const bytes = Buffer.from(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+      const prisma: any = makeFakePrisma();
+      const service = new MigrationService(prisma);
+      const actualRunDryRun = jest.requireActual('@stf/migration-pipeline').runDryRun;
+      (runDryRun as jest.Mock).mockImplementationOnce(actualRunDryRun);
+
+      const dryRun = await service.startDryRunFromUpload({ originalname: 'synthetic.xlsx', buffer: bytes }, 'admin-1');
+      const reviewItems = await prisma.migrationReviewItem.findMany({ where: { batchId: dryRun.batchId, recordType: 'PERSON' } });
+      expect(reviewItems).toHaveLength(2);
+      expect(prisma.__store.people.size).toBe(0);
+      for (const item of reviewItems) {
+        await service.resolveItem(dryRun.batchId, item.id, { resolution: 'APPROVE' }, 'admin-1');
+      }
+      const imported = await service.approveAndImport(dryRun.batchId, 'admin-1');
+
+      expect(imported).toMatchObject({ createdCount: 2, completed: true, batchStatus: 'IMPORTED' });
+      expect(prisma.__store.people.has('STF-94011')).toBe(true);
+      expect(prisma.__store.people.has('STF-94012')).toBe(true);
+    });
+  });
+
   describe('listItems pagination', () => {
     it('returns an accurate empty page and total-pages value', async () => {
       const prisma: any = makeFakePrisma();

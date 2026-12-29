@@ -33,13 +33,20 @@ const mockServicesList = jest.fn().mockResolvedValue([]);
 const mockServicesCreate = jest.fn().mockResolvedValue({ id: 'new-svc', name: 'New Service' });
 const mockGovernorsList = jest.fn().mockResolvedValue([]);
 const mockGovernorsCreate = jest.fn().mockResolvedValue({ id: 'new-gov', displayName: 'New Governor' });
+const mockGovernorsUpdate = jest.fn().mockResolvedValue({ id: 'gov-1', displayName: 'Updated Governor' });
+const mockGovernorsDeactivate = jest.fn().mockResolvedValue({ id: 'gov-1', isActive: false });
 const mockBacentasList = jest.fn().mockResolvedValue([]);
 const mockBacentasCreate = jest.fn().mockResolvedValue({ id: 'new-bac', name: 'New Bacenta' });
 
 jest.mock('@/lib/api-client', () => ({
   areasApi: { list: (...a: unknown[]) => mockAreasList(...a), create: (...a: unknown[]) => mockAreasCreate(...a) },
   servicesApi: { list: (...a: unknown[]) => mockServicesList(...a), create: (...a: unknown[]) => mockServicesCreate(...a) },
-  governorsApi: { list: (...a: unknown[]) => mockGovernorsList(...a), create: (...a: unknown[]) => mockGovernorsCreate(...a) },
+  governorsApi: {
+    list: (...a: unknown[]) => mockGovernorsList(...a),
+    create: (...a: unknown[]) => mockGovernorsCreate(...a),
+    update: (...a: unknown[]) => mockGovernorsUpdate(...a),
+    deactivate: (...a: unknown[]) => mockGovernorsDeactivate(...a),
+  },
   bacentasApi: { list: (...a: unknown[]) => mockBacentasList(...a), create: (...a: unknown[]) => mockBacentasCreate(...a) },
   ApiError: class ApiError extends Error {},
 }));
@@ -88,6 +95,8 @@ beforeEach(() => {
   mockAreasList.mockResolvedValue([]);
   mockServicesList.mockResolvedValue([]);
   mockGovernorsList.mockResolvedValue([]);
+  mockGovernorsUpdate.mockResolvedValue({ id: 'gov-1', displayName: 'Updated Governor' });
+  mockGovernorsDeactivate.mockResolvedValue({ id: 'gov-1', isActive: false });
   mockBacentasList.mockResolvedValue([]);
 });
 
@@ -164,6 +173,52 @@ describe('Organization Structure page', () => {
 
     expect(screen.getByText('Elder James')).toBeInTheDocument();
   });
+
+  it('renames and reassigns a Governor through the guarded admin workflow', async () => {
+    const user = userEvent.setup();
+    mockGovernorsList.mockResolvedValue(GOVERNORS);
+    mockAreasList.mockResolvedValue(AREAS);
+    mockServicesList.mockResolvedValue(SERVICES);
+    renderPage();
+    await waitForLoaded();
+    await user.click(screen.getAllByText('Governors').find((el) => el.closest('button'))!.closest('button')!);
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.clear(screen.getByRole('textbox', { name: 'Governor name' }));
+    await user.type(screen.getByRole('textbox', { name: 'Governor name' }), 'Elder Joseph');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Governor Area' }), 'area-2');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(mockGovernorsUpdate).toHaveBeenCalledWith(mockAccessToken, 'gov-1', {
+      displayName: 'Elder Joseph', areaId: 'area-2', serviceId: 'svc-1',
+    }));
+  }, 20000);
+
+  it('blocks deactivation while active dependencies remain', async () => {
+    const user = userEvent.setup();
+    mockGovernorsList.mockResolvedValue([{ ...GOVERNORS[0], _count: { bacentas: 1, users: 0 } }]);
+    mockAreasList.mockResolvedValue(AREAS);
+    mockServicesList.mockResolvedValue(SERVICES);
+    renderPage();
+    await waitForLoaded();
+    await user.click(screen.getAllByText('Governors').find((el) => el.closest('button'))!.closest('button')!);
+    expect(screen.getByRole('button', { name: 'Deactivate' })).toBeDisabled();
+    expect(screen.getByText(/blocked by 1 active Bacenta/)).toBeInTheDocument();
+    expect(mockGovernorsDeactivate).not.toHaveBeenCalled();
+  });
+
+  it('confirms deactivation when active Governor dependencies are absent', async () => {
+    const user = userEvent.setup();
+    mockGovernorsList.mockResolvedValue([{ ...GOVERNORS[0], _count: { bacentas: 0, users: 0 } }]);
+    mockAreasList.mockResolvedValue(AREAS);
+    mockServicesList.mockResolvedValue(SERVICES);
+    renderPage();
+    await waitForLoaded();
+    await user.click(screen.getAllByText('Governors').find((el) => el.closest('button'))!.closest('button')!);
+    await user.click(screen.getByRole('button', { name: 'Deactivate' }));
+    expect(screen.getByText(/inactive historical links remain available/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm deactivate' }));
+    await waitFor(() => expect(mockGovernorsDeactivate).toHaveBeenCalledWith(mockAccessToken, 'gov-1'));
+  }, 20000);
 
   it('switches to Bacentas tab and displays bacentas', async () => {
     mockBacentasList.mockResolvedValue(BACENTAS);

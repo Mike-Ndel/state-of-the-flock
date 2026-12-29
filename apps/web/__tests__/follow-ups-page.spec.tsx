@@ -5,9 +5,13 @@ const mockListFiltered = jest.fn();
 const mockAssignees = jest.fn();
 const mockUpdate = jest.fn();
 const mockComplete = jest.fn();
+const mockAreas = jest.fn();
+const mockGovernors = jest.fn();
+const mockBacentas = jest.fn();
 let currentProfile: any;
+let currentPathname = '/follow-ups';
 
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => currentPathname }));
 jest.mock('@/lib/auth-context', () => ({ useAuth: () => ({ accessToken: 'token', profile: currentProfile }) }));
 jest.mock('@/lib/api-client', () => ({
   ...jest.requireActual('@/lib/api-client'),
@@ -18,6 +22,9 @@ jest.mock('@/lib/api-client', () => ({
     update: (...args: unknown[]) => mockUpdate(...args),
     complete: (...args: unknown[]) => mockComplete(...args),
   },
+  areasApi: { ...jest.requireActual('@/lib/api-client').areasApi, adminDirectory: (...args: unknown[]) => mockAreas(...args) },
+  governorsApi: { ...jest.requireActual('@/lib/api-client').governorsApi, list: (...args: unknown[]) => mockGovernors(...args) },
+  bacentasApi: { ...jest.requireActual('@/lib/api-client').bacentasApi, adminDirectory: (...args: unknown[]) => mockBacentas(...args) },
 }));
 
 import FollowUpsPage from '../app/(mobile)/follow-ups/page';
@@ -33,15 +40,25 @@ const assignedUsers = [
   { id: 'u2', email: 'governor@example.test', phone: null, role: 'GOVERNOR' },
 ];
 
+function dueToday() {
+  const date = new Date();
+  date.setHours(12, 0, 0, 0);
+  return date.toISOString();
+}
+
 describe('FollowUpsPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    currentPathname = '/follow-ups';
     currentProfile = { userId: 'u1', permissions: ['followup:manage:own_unit'] };
-    mockListFiltered.mockResolvedValue([item]);
+    mockListFiltered.mockResolvedValue([{ ...item, dueDate: dueToday() }]);
     mockList.mockImplementation((_token: string, status?: string) => Promise.resolve(status === 'OVERDUE' ? [] : [item]));
     mockAssignees.mockResolvedValue(assignedUsers);
     mockUpdate.mockResolvedValue({ ...item, note: 'Updated note' });
     mockComplete.mockResolvedValue({ ...item, status: 'DONE', completionNote: 'Visited' });
+    mockAreas.mockResolvedValue([{ id: 'a1', name: 'North', isActive: true }]);
+    mockGovernors.mockResolvedValue([{ id: 'g1', displayName: 'Governor One', areaId: 'a1' }]);
+    mockBacentas.mockResolvedValue([{ id: 'b1', name: 'Bacenta One', governorId: 'g1', governor: { area: { id: 'a1' } } }]);
   });
 
   it('shows person, status, due date and responsible user', async () => {
@@ -95,5 +112,44 @@ describe('FollowUpsPage', () => {
     render(<FollowUpsPage />);
     expect(await screen.findByText('Something went wrong')).toBeInTheDocument();
     expect(screen.getByText('Could not load follow-ups.')).toBeInTheDocument();
+  });
+
+  it('offers organizational and due-date filters on the Super Admin view', async () => {
+    currentProfile = { userId: 'admin', roleName: 'SUPER_ADMIN', permissions: ['followup:manage:own_unit'] };
+    currentPathname = '/admin/follow-ups';
+    render(<FollowUpsPage />);
+    await screen.findByText('Member One');
+    fireEvent.change(screen.getByLabelText('Follow-up Area filter'), { target: { value: 'a1' } });
+    fireEvent.change(screen.getByLabelText('Follow-up Governor filter'), { target: { value: 'g1' } });
+    fireEvent.change(screen.getByLabelText('Follow-up Bacenta filter'), { target: { value: 'b1' } });
+    fireEvent.change(screen.getByLabelText('Follow-up due from'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('Follow-up due through'), { target: { value: '2026-12-31' } });
+
+    await waitFor(() => expect(mockListFiltered).toHaveBeenLastCalledWith('token', expect.objectContaining({
+      areaId: 'a1', governorId: 'g1', bacentaId: 'b1',
+      dueAfter: '2026-12-01T00:00:00.000Z', dueBefore: '2026-12-31T23:59:59.999Z',
+    })));
+  });
+
+  it('keeps Today and Overdue tab counts accurate without fetching again when tabs change', async () => {
+    currentProfile = { userId: 'admin', roleName: 'SUPER_ADMIN', permissions: ['followup:manage:own_unit'] };
+    currentPathname = '/admin/follow-ups';
+    const dueToday = new Date();
+    dueToday.setHours(12, 0, 0, 0);
+    mockListFiltered.mockResolvedValueOnce([
+      { ...item, id: 'today-1', dueDate: dueToday.toISOString() },
+      { ...item, id: 'overdue-1', status: 'OVERDUE', dueDate: '2026-01-01T00:00:00.000Z', person: { ...item.person, fullName: 'Overdue Member' } },
+    ]);
+
+    render(<FollowUpsPage />);
+    expect(await screen.findByRole('button', { name: 'Today (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Overdue (1)' })).toBeInTheDocument();
+    expect(mockListFiltered).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Overdue (1)' }));
+    expect(await screen.findByText('Overdue Member')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Today (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Overdue (1)' })).toBeInTheDocument();
+    expect(mockListFiltered).toHaveBeenCalledTimes(1);
   });
 });
