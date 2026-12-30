@@ -206,8 +206,10 @@ describePostgres('MigrationService PostgreSQL integration', () => {
   it('rolls back person, source reference, organization rows, and batch completion after a database error', async () => {
     const { batch, items } = await createBatch([{ stfCodeRaw: 'STF_IT_FORCE_ROLLBACK' }]);
     const candidate = items[0].candidateData;
+    const personCountBefore = await prisma.person.count();
     await expect(service.approveAndImport(batch.id, actorId)).rejects.toThrow('intentional migration integration rollback');
 
+    expect(await prisma.person.count()).toBe(personCountBefore);
     expect(await prisma.migrationSourceRef.count({ where: sourceReferenceWhere(batch, items[0]) })).toBe(0);
     expect(await prisma.area.count({ where: { name: candidate.areaLabel } })).toBe(0);
     expect(await prisma.migrationSourceRef.count({ where: { worksheet: candidate.source.worksheet, rowNumber: candidate.source.rowNumber } })).toBe(0);
@@ -224,7 +226,152 @@ describePostgres('MigrationService PostgreSQL integration', () => {
     const retry = await service.approveAndImport(batch.id, actorId);
     expect(retry).toMatchObject({ createdCount: 1, skippedExistingCount: 1, unresolvedCount: 0, completed: true, batchStatus: 'IMPORTED' });
     expect(await prisma.migrationSourceRef.count({ where: { sourceFingerprint: batch.sourceFingerprint } })).toBe(2);
+    expect(await prisma.person.count({ where: { sourceRef: { sourceFingerprint: batch.sourceFingerprint } } })).toBe(2);
     await expect(service.approveAndImport(batch.id, actorId)).rejects.toThrow(ConflictException);
     expect(await prisma.migrationSourceRef.count({ where: { sourceFingerprint: batch.sourceFingerprint } })).toBe(2);
+    expect(await prisma.person.count({ where: { sourceRef: { sourceFingerprint: batch.sourceFingerprint } } })).toBe(2);
+  });
+
+  it('handles legacy Excel ID collisions by generating a new STF ID, preserving the original ID, linking MigrationSourceRef, and keeping existing people unchanged', async () => {
+    const collidingCode = 'STF-90001';
+    const existingArea = await prisma.area.create({ data: { name: `Existing Area ${suffix}`, createdBy: actorId } });
+    const existingService = await prisma.service.create({ data: { name: `Existing Service ${suffix}` } });
+    const existingGovernor = await prisma.governor.create({
+      data: { displayName: `Existing Governor ${suffix}`, areaId: existingArea.id, serviceId: existingService.id },
+    });
+    const existingBacenta = await prisma.bacenta.create({
+      data: { name: `Existing Bacenta ${suffix}`, governorId: existingGovernor.id },
+    });
+    const existingPerson = await prisma.person.create({
+      data: {
+        stfCode: collidingCode,
+        fullName: 'Existing Preseeded Person',
+        phone: '5550199',
+        isFirstTimer: true,
+        bacentaId: existingBacenta.id,
+        status: 'CONFIRMED',
+      },
+    });
+
+    const { batch, items } = await createBatch([
+      { generatedStfCode: collidingCode, stfCodeRaw: collidingCode, status: 'MIGRATION_READY' },
+    ]);
+
+    const result = await service.approveAndImport(batch.id, actorId);
+    expect(result).toMatchObject({
+      createdCount: 1,
+      skippedExistingCount: 0,
+      invalidCount: 0,
+      unresolvedCount: 0,
+      completed: true,
+      batchStatus: 'IMPORTED',
+    });
+
+    const existingAfter = await prisma.person.findUniqueOrThrow({
+      where: { id: existingPerson.id },
+      include: { sourceRef: true, idGenLog: true },
+    });
+    expect(existingAfter).toMatchObject({
+      id: existingPerson.id,
+      stfCode: collidingCode,
+      fullName: 'Existing Preseeded Person',
+      phone: '5550199',
+      isFirstTimer: true,
+      bacentaId: existingBacenta.id,
+      status: 'CONFIRMED',
+      sourceRef: null,
+      idGenLog: null,
+    });
+
+    const importedSource = await prisma.migrationSourceRef.findFirst({
+      where: sourceReferenceWhere(batch, items[0]),
+      include: { person: { include: { idGenLog: true } } },
+    });
+    expect(importedSource).not.toBeNull();
+    expect(importedSource?.personId).not.toBe(existingPerson.id);
+    expect(importedSource?.person?.stfCode).toBe('STF-90002');
+    expect(importedSource?.person?.fullName).toBe(items[0].candidateData.fullNameNormalized);
+    expect(importedSource?.person?.idGenLog).toMatchObject({
+      originalIdValue: collidingCode,
+      sourceWorksheet: items[0].candidateData.source.worksheet,
+      sourceRowReference: String(items[0].candidateData.source.rowNumber),
+      generatedDuringMigration: true,
+    });
+  });
+
+  it('blocks duplicate source rows in a batch and conflicting re-imports of an already-linked source row without altering existing people', async () => {
+    const duplicateBatch = await createBatch([
+      { recordKey: `dup-a-${suffix}` },
+      { recordKey: `dup-b-${suffix}` },
+    ]);
+    await prisma.migrationReviewItem.update({
+      where: { id: duplicateBatch.items[1].id },
+      data: {
+        sourceRef: {
+          worksheet: duplicateBatch.items[0].candidateData.source.worksheet,
+          rowNumber: duplicateBatch.items[0].candidateData.source.rowNumber,
+          recordKey: `dup-b-${suffix}`,
+        },
+        candidateData: {
+          ...duplicateBatch.items[1].candidateData,
+          source: duplicateBatch.items[0].candidateData.source,
+          recordKey: `dup-b-${suffix}`,
+        },
+      },
+    });
+
+    const dupResult = await service.approveAndImport(duplicateBatch.batch.id, actorId);
+    expect(dupResult).toMatchObject({
+      createdCount: 0,
+      invalidCount: 2,
+      unresolvedCount: 2,
+      completed: false,
+      batchStatus: 'AWAITING_REVIEW',
+    });
+    expect(dupResult.invalidItems.every((entry: any) =>
+      entry.reasons.includes('This source row appears more than once in the batch.'))).toBe(true);
+    expect(await prisma.migrationSourceRef.count({ where: { sourceFingerprint: duplicateBatch.batch.sourceFingerprint } })).toBe(0);
+
+    const firstBatch = await createBatch([{ status: 'MIGRATION_READY' }]);
+    const firstImport = await service.approveAndImport(firstBatch.batch.id, actorId);
+    expect(firstImport).toMatchObject({ createdCount: 1, completed: true, batchStatus: 'IMPORTED' });
+
+    const originalSourceRef = await prisma.migrationSourceRef.findFirstOrThrow({
+      where: sourceReferenceWhere(firstBatch.batch, firstBatch.items[0]),
+      include: { person: true },
+    });
+
+    const conflictingBatch = await prisma.migrationBatch.create({
+      data: {
+        sourceFile: 'synthetic-integration-fixture.xlsx',
+        sourceFingerprint: firstBatch.batch.sourceFingerprint,
+        status: 'AWAITING_REVIEW',
+      },
+    });
+    await prisma.migrationReviewItem.create({
+      data: {
+        batchId: conflictingBatch.id,
+        recordType: 'PERSON',
+        status: 'MIGRATION_READY',
+        sourceRef: firstBatch.items[0].sourceRef,
+        candidateData: {
+          ...firstBatch.items[0].candidateData,
+          fullNameNormalized: 'Conflicting Different Person',
+          stfCodeRaw: originalSourceRef.person?.stfCode,
+        },
+      },
+    });
+
+    const conflictResult = await service.approveAndImport(conflictingBatch.id, actorId);
+    expect(conflictResult).toMatchObject({
+      createdCount: 0,
+      invalidCount: 1,
+      identityConflictCount: 1,
+      completed: false,
+      batchStatus: 'AWAITING_REVIEW',
+    });
+    expect(await prisma.migrationSourceRef.count({ where: sourceReferenceWhere(firstBatch.batch, firstBatch.items[0]) })).toBe(1);
+    const untouchedPerson = await prisma.person.findUniqueOrThrow({ where: { id: originalSourceRef.personId! } });
+    expect(untouchedPerson.fullName).toBe(firstBatch.items[0].candidateData.fullNameNormalized);
   });
 });

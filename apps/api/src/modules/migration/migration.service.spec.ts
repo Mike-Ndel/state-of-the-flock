@@ -153,6 +153,7 @@ function makeFakePrisma(overrides: any = {}) {
     },
     personIdGenerationLog: { create: jest.fn(async ({ data }: any) => { store.idLogs.push(data); return data; }) },
     auditLog: { create: jest.fn(async ({ data }: any) => { store.auditLogs.push(data); return data; }) },
+    $executeRaw: jest.fn().mockResolvedValue(0),
     $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn(async (fn: any) => {
       const previousTransaction = transactionTail;

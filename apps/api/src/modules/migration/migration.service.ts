@@ -84,7 +84,7 @@ async function lockMigrationBatch(tx: any, batchId: string): Promise<void> {
 }
 
 async function lockMigrationSourceFingerprint(tx: any, sourceFingerprint: string): Promise<void> {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${sourceFingerprint}), hashtext('stf-migration-source-ref'))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${sourceFingerprint}), hashtext('stf-migration-source-ref'))`;
 }
 
 @Injectable()
