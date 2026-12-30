@@ -238,7 +238,7 @@ export default function AdminAttendanceSessionsPage() {
             </select>
             <select aria-label="Session status filter" value={status} onChange={(event) => { setPage(1); setStatus(event.target.value as typeof status); }} className={selectClassName}>
               <option value="">All statuses</option>
-              <option value="OPEN">Open</option><option value="SUBMITTED">Awaiting review</option><option value="REVIEWED">Reviewed</option><option value="LOCKED">Locked</option>
+              <option value="OPEN">Open</option><option value="SUBMITTED">Awaiting review</option><option value="REVIEWED">Reviewed</option><option value="LOCKED">Locked</option><option value="CANCELLED">Cancelled</option>
             </select>
             <label className="relative block sm:col-span-2 xl:col-span-2">
               <span className="sr-only">Search attendance sessions</span>

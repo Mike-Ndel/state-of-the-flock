@@ -172,6 +172,7 @@ enum SessionStatus {
   SUBMITTED
   REVIEWED
   LOCKED
+  CANCELLED
 }
 
 model AttendanceSession {
@@ -184,6 +185,9 @@ model AttendanceSession {
   reviewedById  String?
   reviewedAt    DateTime?
   reviewNotes   String?
+  cancelledById String?
+  cancelledAt   DateTime?
+  cancellationReason String?
   createdAt     DateTime            @default(now())
 
   bacenta       Bacenta             @relation(fields: [bacentaId], references: [id])

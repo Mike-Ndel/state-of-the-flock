@@ -19,7 +19,7 @@ function makeFakePrisma(overrides: any = {}) {
       findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn(async ({ data }: any) => ({ id: 'bac-A', ...data })),
     },
-    attendanceSession: { updateMany: jest.fn() },
+    attendanceSession: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUniqueOrThrow: jest.fn(async ({ where }: any) => ({ id: where.id, status: 'CANCELLED' })) },
     attendanceRecord: { updateMany: jest.fn() },
     orgEvent: { create: jest.fn(async ({ data }: any) => ({ id: `event-${data.eventType}`, ...data })) },
     bacentaOrgEvent: { create: jest.fn().mockResolvedValue({}) },
@@ -149,6 +149,100 @@ describe('BacentasService', () => {
     await expect(new BacentasService(fakePrisma).deactivate('bac-A', 'actor-1'))
       .rejects.toThrow(ConflictException);
     expect(fakePrisma.bacenta.update).not.toHaveBeenCalled();
+  });
+
+  it('previews every open attendance session with its saved mark count', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    const sessions = [{ id: 'session-1', sundayDate: new Date('2026-12-27'), _count: { records: 3 } }];
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({ id: 'bac-A', name: 'Bacenta A', isActive: false, attendanceSessions: sessions });
+
+    await expect(new BacentasService(fakePrisma).closurePreview('bac-A')).resolves.toEqual({
+      id: 'bac-A', name: 'Bacenta A', isActive: false, attendanceSessions: sessions,
+    });
+    expect(fakePrisma.bacenta.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'bac-A' },
+      select: expect.objectContaining({ attendanceSessions: expect.objectContaining({ where: { status: 'OPEN' } }) }),
+    }));
+  });
+
+  it('cancels exactly the previewed open sessions and closes the Bacenta in the same transaction', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({
+      id: 'bac-A', name: 'Bacenta A', governorId: 'gov-A', isActive: true, people: [], users: [],
+    });
+    fakePrisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'session-1' }, { id: 'session-2' }]);
+    fakePrisma.attendanceSession.findMany.mockResolvedValueOnce([
+      { id: 'session-1', bacentaId: 'bac-A', sundayDate: new Date('2026-12-20'), status: 'OPEN' },
+      { id: 'session-2', bacentaId: 'bac-A', sundayDate: new Date('2026-12-27'), status: 'OPEN' },
+    ]);
+    const service = new BacentasService(fakePrisma);
+
+    await service.deactivate('bac-A', 'actor-1', {
+      expectedOpenSessionIds: ['session-1', 'session-2'],
+      confirmOpenSessionCancellation: true,
+      cancellationReason: ' Bacenta closed ',
+    });
+
+    expect(fakePrisma.attendanceSession.updateMany).toHaveBeenCalledTimes(2);
+    expect(fakePrisma.attendanceSession.updateMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      where: { id: 'session-1', status: 'OPEN' },
+      data: expect.objectContaining({ status: 'CANCELLED', cancelledById: 'actor-1', cancellationReason: 'Bacenta closed' }),
+    }));
+    expect(fakePrisma.bacenta.update).toHaveBeenCalledWith({ where: { id: 'bac-A' }, data: { isActive: false } });
+    expect(fakePrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'BACENTA_DEACTIVATED', metadata: expect.objectContaining({ cancelledSessionIds: ['session-1', 'session-2'] }) }),
+    }));
+  });
+
+  it('rejects stale preview IDs before cancelling sessions or closing the Bacenta', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({ id: 'bac-A', name: 'Bacenta A', isActive: true, people: [], users: [] });
+    fakePrisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'session-new' }]);
+    fakePrisma.attendanceSession.findMany.mockResolvedValueOnce([
+      { id: 'session-new', bacentaId: 'bac-A', sundayDate: new Date(), status: 'OPEN' },
+    ]);
+
+    await expect(new BacentasService(fakePrisma).deactivate('bac-A', 'actor-1', {
+      expectedOpenSessionIds: [], confirmOpenSessionCancellation: true, cancellationReason: 'Cleanup',
+    })).rejects.toThrow('changed after the closure preview');
+    expect(fakePrisma.attendanceSession.updateMany).not.toHaveBeenCalled();
+    expect(fakePrisma.bacenta.update).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit confirmation and a non-empty reason for open-session cancellation', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({ id: 'bac-A', name: 'Bacenta A', isActive: true, people: [], users: [] });
+    fakePrisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'session-1' }]);
+    fakePrisma.attendanceSession.findMany.mockResolvedValueOnce([
+      { id: 'session-1', bacentaId: 'bac-A', sundayDate: new Date(), status: 'OPEN' },
+    ]);
+
+    await expect(new BacentasService(fakePrisma).deactivate('bac-A', 'actor-1', {
+      expectedOpenSessionIds: ['session-1'], confirmOpenSessionCancellation: false, cancellationReason: '   ',
+    })).rejects.toThrow('Explicitly confirm cancellation');
+    expect(fakePrisma.attendanceSession.updateMany).not.toHaveBeenCalled();
+    expect(fakePrisma.bacenta.update).not.toHaveBeenCalled();
+  });
+
+  it('cancels previewed open sessions for an already-inactive Bacenta without duplicating closure history', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({ id: 'bac-A', name: 'Bacenta A', isActive: false, people: [], users: [] });
+    fakePrisma.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'session-1' }]);
+    fakePrisma.attendanceSession.findMany.mockResolvedValueOnce([
+      { id: 'session-1', bacentaId: 'bac-A', sundayDate: new Date(), status: 'OPEN' },
+    ]);
+
+    await new BacentasService(fakePrisma).deactivate('bac-A', 'actor-1', {
+      expectedOpenSessionIds: ['session-1'], confirmOpenSessionCancellation: true, cancellationReason: 'Closed earlier',
+    });
+
+    expect(fakePrisma.attendanceSession.updateMany).toHaveBeenCalledTimes(1);
+    expect(fakePrisma.bacenta.update).not.toHaveBeenCalled();
+    expect(fakePrisma.orgEvent.create).not.toHaveBeenCalled();
+    expect(fakePrisma.auditLog.create).toHaveBeenCalledTimes(1);
+    expect(fakePrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'ATTENDANCE_CANCELLED', entityId: 'session-1' }),
+    }));
   });
 
   it('findOneForUser rejects a LEADER trying to fetch a Bacenta that is not theirs (URL/ID tampering defense)', async () => {

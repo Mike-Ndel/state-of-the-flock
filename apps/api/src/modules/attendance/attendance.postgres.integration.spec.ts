@@ -3,6 +3,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 import { PrismaService } from '../prisma/prisma.service';
 import { AttendanceService } from './attendance.service';
+import { BacentasService } from '../bacentas/bacentas.service';
 
 const integrationEnabled = process.env.STF_ATTENDANCE_INTEGRATION === '1';
 const describePostgres = integrationEnabled ? describe : describe.skip;
@@ -10,6 +11,7 @@ const describePostgres = integrationEnabled ? describe : describe.skip;
 describePostgres('AttendanceService PostgreSQL integration', () => {
   let prisma: PrismaService;
   let service: AttendanceService;
+  let bacentasService: BacentasService;
   let actorId: string;
   let bacentaId: string;
   let governorId: string;
@@ -31,6 +33,13 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
     roleName: 'OVERSEER',
     permissions: ['attendance:review'],
     scope: { type: 'AREA', areaId },
+  });
+  const superAdmin = (): AuthenticatedUser => ({
+    userId: actorId,
+    roleId: 'integration-role',
+    roleName: 'SUPER_ADMIN',
+    permissions: ['attendance:record', 'attendance:submit', 'attendance:cancel', 'bacenta:manage'],
+    scope: { type: 'ALL' },
   });
 
   beforeAll(async () => {
@@ -66,6 +75,7 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
     }
 
     service = new AttendanceService(prisma);
+    bacentasService = new BacentasService(prisma);
     suffix = randomUUID().replace(/-/g, '');
 
     const role = await prisma.role.create({ data: { name: `ATT_IT_${suffix}` } });
@@ -104,6 +114,17 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
     sequence++;
     const sundayDate = new Date(Date.UTC(2035, 0, sequence));
     return service.openSession({ bacentaId, sundayDate: sundayDate.toISOString() }, recorder());
+  }
+
+  async function createClosableBacenta(isActive = true) {
+    return prisma.bacenta.create({
+      data: { name: `Attendance Cancellation Bacenta ${suffix}-${++sequence}`, governorId, isActive },
+    });
+  }
+
+  async function openSessionFor(bacentaIdToUse: string) {
+    const sundayDate = new Date(Date.UTC(2036, 0, ++sequence));
+    return service.openSession({ bacentaId: bacentaIdToUse, sundayDate: sundayDate.toISOString() }, superAdmin());
   }
 
   async function markEntireRoster(sessionId: string) {
@@ -297,5 +318,167 @@ describePostgres('AttendanceService PostgreSQL integration', () => {
     await service.submitSession(returnedSession.id, recorder());
     expect((await service.reviewSession(returnedSession.id, { decision: 'RETURN', reviewNotes: 'Please verify the roster.' }, reviewer())).status).toBe('OPEN');
     expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: returnedSession.id } })).reviewNotes).toBe('Please verify the roster.');
+  });
+
+  it('cancels one OPEN session, preserves marks and writes cancellation metadata and audit', async () => {
+    const session = await openSession();
+    await markEntireRoster(session.id);
+
+    const cancelled = await service.cancelSession(session.id, { reason: '  Bacenta closed  ' }, superAdmin());
+
+    expect(cancelled).toMatchObject({
+      status: 'CANCELLED',
+      cancelledById: actorId,
+      cancellationReason: 'Bacenta closed',
+      cancelledAt: expect.any(Date),
+    });
+    expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(2);
+    expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_CANCELLED' } })).toBe(1);
+    await expect(service.recordAttendance(session.id, { marks: [{ personId: personIds[0], present: false }] }, recorder()))
+      .rejects.toBeInstanceOf(ConflictException);
+    await expect(service.submitSession(session.id, recorder())).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.openSession({ bacentaId, sundayDate: session.sundayDate.toISOString() }, recorder()))
+      .rejects.toThrow('cancelled and cannot be reopened');
+    expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(2);
+    expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_CANCELLED' } })).toBe(1);
+  });
+
+  it('serializes cancellation against submission so only one state transition and one matching audit wins', async () => {
+    const session = await openSession();
+    await markEntireRoster(session.id);
+
+    const outcomes = await Promise.allSettled([
+      service.cancelSession(session.id, { reason: 'Session no longer needed' }, superAdmin()),
+      service.submitSession(session.id, recorder()),
+    ]);
+
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+    const stored = await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } });
+    expect(['CANCELLED', 'SUBMITTED']).toContain(stored.status);
+    expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_CANCELLED' } })).toBe(stored.status === 'CANCELLED' ? 1 : 0);
+    expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_SUBMITTED' } })).toBe(stored.status === 'SUBMITTED' ? 1 : 0);
+    expect(await prisma.attendanceRecord.count({ where: { sessionId: session.id } })).toBe(2);
+  });
+
+  it('previews all open sessions, then cancels them atomically with Bacenta closure while preserving their records', async () => {
+    const bacenta = await createClosableBacenta();
+    const person = await prisma.person.create({
+      data: { stfCode: `STF-${suffix.slice(0, 5)}3`, fullName: 'Attendance Cancellation Person', bacentaId: bacenta.id },
+    });
+    const firstSession = await openSessionFor(bacenta.id);
+    const secondSession = await openSessionFor(bacenta.id);
+    await service.recordAttendance(firstSession.id, { marks: [{ personId: person.id, present: true }] }, superAdmin());
+    await prisma.person.update({ where: { id: person.id }, data: { bacentaId } });
+
+    const preview = await bacentasService.closurePreview(bacenta.id);
+    expect(preview.attendanceSessions.map((session) => session.id).sort()).toEqual([firstSession.id, secondSession.id].sort());
+    expect(preview.attendanceSessions.find((session) => session.id === firstSession.id)?._count.records).toBe(1);
+
+    await bacentasService.deactivate(bacenta.id, actorId, {
+      expectedOpenSessionIds: preview.attendanceSessions.map((session) => session.id),
+      confirmOpenSessionCancellation: true,
+      cancellationReason: 'Bacenta permanently closed',
+    });
+
+    expect((await prisma.bacenta.findUniqueOrThrow({ where: { id: bacenta.id } })).isActive).toBe(false);
+    for (const session of [firstSession, secondSession]) {
+      expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('CANCELLED');
+      expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_CANCELLED' } })).toBe(1);
+    }
+    expect(await prisma.attendanceRecord.count({ where: { sessionId: firstSession.id } })).toBe(1);
+    expect(await prisma.attendanceRecord.count({ where: { sessionId: secondSession.id } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { entityId: bacenta.id, action: 'BACENTA_DEACTIVATED' } })).toBe(1);
+  });
+
+  it('rejects a stale closure preview without cancelling sessions or closing the Bacenta', async () => {
+    const bacenta = await createClosableBacenta();
+    const preview = await bacentasService.closurePreview(bacenta.id);
+    expect(preview.attendanceSessions).toHaveLength(0);
+    const session = await openSessionFor(bacenta.id);
+
+    await expect(bacentasService.deactivate(bacenta.id, actorId, {
+      expectedOpenSessionIds: preview.attendanceSessions.map((row) => row.id),
+      confirmOpenSessionCancellation: true,
+      cancellationReason: 'Bacenta closed',
+    })).rejects.toThrow('changed after the closure preview');
+
+    expect((await prisma.bacenta.findUniqueOrThrow({ where: { id: bacenta.id } })).isActive).toBe(true);
+    expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('OPEN');
+    expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_CANCELLED' } })).toBe(0);
+  });
+
+  it('cancels an OPEN session left on an already-inactive Bacenta without repeating closure events', async () => {
+    const bacenta = await createClosableBacenta(false);
+    const session = await prisma.attendanceSession.create({
+      data: { bacentaId: bacenta.id, sundayDate: new Date(Date.UTC(2037, 0, ++sequence)), status: 'OPEN' },
+    });
+    const preview = await bacentasService.closurePreview(bacenta.id);
+
+    await bacentasService.deactivate(bacenta.id, actorId, {
+      expectedOpenSessionIds: preview.attendanceSessions.map((row) => row.id),
+      confirmOpenSessionCancellation: true,
+      cancellationReason: 'Resolve legacy open session',
+    });
+
+    expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('CANCELLED');
+    expect((await prisma.bacenta.findUniqueOrThrow({ where: { id: bacenta.id } })).isActive).toBe(false);
+    expect(await prisma.auditLog.count({ where: { entityId: bacenta.id, action: 'BACENTA_DEACTIVATED' } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_CANCELLED' } })).toBe(1);
+  });
+
+  it('rolls back cancellation, Bacenta closure, organization event and audits when closure audit fails', async () => {
+    const bacenta = await createClosableBacenta();
+    const session = await openSessionFor(bacenta.id);
+    const functionName = `att_cancel_fail_${suffix}`;
+    const triggerName = `att_cancel_fail_${suffix}`;
+    await prisma.$executeRawUnsafe(`
+      CREATE FUNCTION "${functionName}"() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW."action" = 'BACENTA_DEACTIVATED' THEN
+          RAISE EXCEPTION 'intentional Bacenta closure audit failure';
+        END IF;
+        RETURN NEW;
+      END
+      $$
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TRIGGER "${triggerName}" BEFORE INSERT ON audit_logs
+      FOR EACH ROW EXECUTE FUNCTION "${functionName}"()
+    `);
+
+    try {
+      await expect(bacentasService.deactivate(bacenta.id, actorId, {
+        expectedOpenSessionIds: [session.id],
+        confirmOpenSessionCancellation: true,
+        cancellationReason: 'Bacenta closed',
+      })).rejects.toThrow('intentional Bacenta closure audit failure');
+
+      expect((await prisma.bacenta.findUniqueOrThrow({ where: { id: bacenta.id } })).isActive).toBe(true);
+      expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).status).toBe('OPEN');
+      expect((await prisma.attendanceSession.findUniqueOrThrow({ where: { id: session.id } })).cancelledAt).toBeNull();
+      expect(await prisma.auditLog.count({ where: { entityId: session.id, action: 'ATTENDANCE_CANCELLED' } })).toBe(0);
+      expect(await prisma.orgEvent.count({ where: { description: `Bacenta "${bacenta.name}" was closed.` } })).toBe(0);
+    } finally {
+      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON audit_logs`);
+      await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${functionName}"()`);
+    }
+  });
+
+  it('serializes a concurrent session open against Bacenta closure without leaving an OPEN session on a closed Bacenta', async () => {
+    const bacenta = await createClosableBacenta();
+    const preview = await bacentasService.closurePreview(bacenta.id);
+    const outcomes = await Promise.allSettled([
+      openSessionFor(bacenta.id),
+      bacentasService.deactivate(bacenta.id, actorId, {
+        expectedOpenSessionIds: preview.attendanceSessions.map((row) => row.id),
+        confirmOpenSessionCancellation: true,
+        cancellationReason: 'Closed during test race',
+      }),
+    ]);
+    const finalBacenta = await prisma.bacenta.findUniqueOrThrow({ where: { id: bacenta.id } });
+    const finalOpenSessions = await prisma.attendanceSession.findMany({ where: { bacentaId: bacenta.id, status: 'OPEN' } });
+    expect(!(finalBacenta.isActive === false && finalOpenSessions.length > 0)).toBe(true);
+    expect(outcomes.some((outcome) => outcome.status === 'fulfilled')).toBe(true);
+    if (!finalBacenta.isActive) expect(finalOpenSessions).toHaveLength(0);
   });
 });

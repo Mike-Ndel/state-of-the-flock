@@ -45,6 +45,7 @@ const PERMISSIONS = [
   'attendance:record',
   'attendance:submit',
   'attendance:review',
+  'attendance:cancel',
   'attendance:view:own_unit',
   'attendance:view:own_area',
   'attendance:view:all',

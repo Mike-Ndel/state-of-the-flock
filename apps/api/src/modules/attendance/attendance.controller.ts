@@ -3,6 +3,7 @@ import { AttendanceService } from './attendance.service';
 import { OpenSessionDto } from './dto/open-session.dto';
 import { RecordAttendanceDto } from './dto/record-attendance.dto';
 import { ReviewSessionDto } from './dto/review-session.dto';
+import { CancelSessionDto } from './dto/cancel-session.dto';
 import { AdminAttendanceDirectoryQueryDto } from './dto/admin-attendance-directory-query.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
@@ -70,6 +71,12 @@ export class AttendanceController {
   @RequirePermissions('attendance:submit')
   submit(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.attendanceService.submitSession(id, user);
+  }
+
+  @Post(':id/cancel')
+  @RequirePermissions('attendance:cancel')
+  cancel(@Param('id') id: string, @Body() dto: CancelSessionDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.attendanceService.cancelSession(id, dto, user);
   }
 
   @Post(':id/review')

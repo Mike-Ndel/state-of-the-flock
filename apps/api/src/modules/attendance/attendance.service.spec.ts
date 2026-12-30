@@ -19,12 +19,14 @@ function makeFakePrisma(overrides: any = {}) {
     },
     attendanceSession: {
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(async ({ where }: any) => ({ id: where.id, status: 'CANCELLED' })),
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       groupBy: jest.fn().mockResolvedValue([]),
       upsert: jest.fn(async ({ create }: any) => ({ id: 'sess-1', ...create })),
       create: jest.fn(async ({ data }: any) => ({ id: 'sess-1', ...data })),
       update: jest.fn(async ({ data }: any) => ({ id: 'sess-1', ...data })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
     },
     person: { findMany: jest.fn().mockResolvedValue([{ id: 'p1', bacentaId: 'bac-A' }]) },
     attendanceRecord: {
@@ -34,7 +36,8 @@ function makeFakePrisma(overrides: any = {}) {
     },
     auditLog: { create: jest.fn().mockResolvedValue({}) },
     user: { findMany: jest.fn().mockResolvedValue([]) },
-    $queryRaw: jest.fn().mockResolvedValue([]),
+    $queryRaw: jest.fn(async (strings: TemplateStringsArray) =>
+      strings.join('').includes('SELECT "bacentaId"') ? [{ bacentaId: 'bac-A' }] : []),
   };
   const prisma = { ...base, ...overrides } as any;
   prisma.$transaction = jest.fn(async (operation: any) =>
@@ -82,6 +85,64 @@ describe('AttendanceService', () => {
     });
   });
 
+  it('does not return a cancelled session as an active retry', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.attendanceSession.upsert.mockResolvedValueOnce({ id: 'cancelled-sess', status: 'CANCELLED' });
+    const service = new AttendanceService(fakePrisma);
+    await expect(service.openSession({ bacentaId: 'bac-A', sundayDate: '2026-08-16' }, governorAtBacentaA))
+      .rejects.toThrow('cancelled and cannot be reopened');
+  });
+
+  it('rejects session opening for an inactive Bacenta while holding the Bacenta lock', async () => {
+    const fakePrisma: any = makeFakePrisma();
+    fakePrisma.bacenta.findUnique.mockResolvedValueOnce({
+      id: 'bac-A', governorId: 'gov-A', isActive: false,
+      governor: { areaId: 'area-1', isActive: true, area: { isActive: true }, service: { isActive: true } },
+    });
+    const service = new AttendanceService(fakePrisma);
+    await expect(service.openSession({ bacentaId: 'bac-A', sundayDate: '2026-08-16' }, governorAtBacentaA))
+      .rejects.toThrow('inactive organization');
+    expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(fakePrisma.attendanceSession.upsert).not.toHaveBeenCalled();
+  });
+
+  describe('cancelSession', () => {
+    it('trims the reason, records actor and time, preserves marks, and audits cancellation', async () => {
+      const fakePrisma: any = makeFakePrisma();
+      const session = { id: 'sess-1', bacentaId: 'bac-A', sundayDate: new Date('2026-08-16'), status: 'OPEN', bacenta: { governorId: 'gov-A', governor: { areaId: 'area-1' } } };
+      fakePrisma.attendanceSession.findUnique.mockResolvedValueOnce(session);
+      const service = new AttendanceService(fakePrisma);
+
+      await service.cancelSession('sess-1', { reason: '  Bacenta closed  ' }, governorAtBacentaA);
+
+      expect(fakePrisma.attendanceSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'sess-1', status: 'OPEN' },
+        data: expect.objectContaining({ status: 'CANCELLED', cancelledById: 'gov-1', cancellationReason: 'Bacenta closed', cancelledAt: expect.any(Date) }),
+      }));
+      expect(fakePrisma.attendanceRecord.upsert).not.toHaveBeenCalled();
+      expect(fakePrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ action: 'ATTENDANCE_CANCELLED', entityType: 'AttendanceSession', entityId: 'sess-1', metadata: expect.objectContaining({ reason: 'Bacenta closed' }) }),
+      }));
+      expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
+    });
+
+    it('rejects empty or whitespace-only reasons before starting a transaction', async () => {
+      const fakePrisma: any = makeFakePrisma();
+      const service = new AttendanceService(fakePrisma);
+      await expect(service.cancelSession('sess-1', { reason: '   ' }, governorAtBacentaA)).rejects.toThrow(BadRequestException);
+      expect(fakePrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-open session without writing cancellation data or audit', async () => {
+      const fakePrisma: any = makeFakePrisma();
+      fakePrisma.attendanceSession.findUnique.mockResolvedValueOnce({ id: 'sess-1', bacentaId: 'bac-A', sundayDate: new Date(), status: 'SUBMITTED', bacenta: { governorId: 'gov-A', governor: { areaId: 'area-1' } } });
+      const service = new AttendanceService(fakePrisma);
+      await expect(service.cancelSession('sess-1', { reason: 'Duplicate session' }, governorAtBacentaA)).rejects.toThrow(ConflictException);
+      expect(fakePrisma.attendanceSession.updateMany).not.toHaveBeenCalled();
+      expect(fakePrisma.auditLog.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('recordAttendance', () => {
     function sessionFixture(status: string) {
       return { id: 'sess-1', bacentaId: 'bac-A', status, bacenta: { governorId: 'gov-A', governor: { areaId: 'area-1' } }, records: [] };
@@ -113,7 +174,7 @@ describe('AttendanceService', () => {
       const result = await service.recordAttendance('sess-1', { marks: [{ personId: 'p1', present: true }] }, governorAtBacentaA);
       expect(result).toHaveLength(1);
       expect(fakePrisma.attendanceRecord.upsert).toHaveBeenCalledTimes(1);
-      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(3);
       expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
     });
 
@@ -136,7 +197,7 @@ describe('AttendanceService', () => {
       const service = new AttendanceService(fakePrisma);
       const result = await service.submitSession('sess-1', governorAtBacentaA);
       expect(result.status).toBe('SUBMITTED');
-      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(3);
       expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
     });
 
@@ -201,7 +262,7 @@ describe('AttendanceService', () => {
       const service = new AttendanceService(fakePrisma);
       const result = await service.reviewSession('sess-1', { decision: 'APPROVE' }, overseerAtArea1);
       expect(result.status).toBe('REVIEWED');
-      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(fakePrisma.$queryRaw).toHaveBeenCalledTimes(3);
       expect(fakePrisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
     });
 
@@ -279,6 +340,7 @@ describe('AttendanceService', () => {
           { status: 'SUBMITTED', _count: { _all: 1 } },
           { status: 'REVIEWED', _count: { _all: 1 } },
           { status: 'LOCKED', _count: { _all: 1 } },
+          { status: 'CANCELLED', _count: { _all: 1 } },
         ]);
         fakePrisma.attendanceRecord.groupBy.mockResolvedValue([
           { present: true, _count: { _all: 7 } },
@@ -288,10 +350,11 @@ describe('AttendanceService', () => {
         const superAdmin: any = { userId: 'admin-1', roleId: 'r-admin', roleName: 'SUPER_ADMIN', permissions: [], scope: { type: 'ALL' } };
 
         await expect(service.adminDirectorySummary(superAdmin, { page: 1, pageSize: 20 })).resolves.toEqual({
-          totalSessions: 5,
+          totalSessions: 6,
           openSessions: 2,
           awaitingReview: 1,
           reviewedSessions: 1,
+          cancelledSessions: 1,
           presentCount: 7,
           absentCount: 3,
           totalMarked: 10,

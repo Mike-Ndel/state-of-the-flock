@@ -76,7 +76,7 @@ export default function BacentaDetailsPage() {
                     <p className="text-xs text-text-secondary">{session._count?.records ?? 0} attendance marks</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Badge variant={session.status === 'REVIEWED' ? 'success' : session.status === 'SUBMITTED' ? 'info' : session.status === 'OPEN' ? 'warning' : 'neutral'}>{session.status}</Badge>
+                    <Badge variant={session.status === 'REVIEWED' ? 'success' : session.status === 'SUBMITTED' ? 'info' : session.status === 'OPEN' ? 'warning' : 'neutral'}>{session.status === 'CANCELLED' ? 'Cancelled' : session.status}</Badge>
                     <Link href={`/admin/attendance-sessions/${session.id}`} className="text-xs font-semibold text-primary">View</Link>
                   </div>
                 </li>

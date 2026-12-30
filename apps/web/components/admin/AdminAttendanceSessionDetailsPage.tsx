@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, Check, CheckCircle2, RotateCcw, Users, X } from 'lucide-react';
+import { ArrowLeft, Ban, Check, CheckCircle2, RotateCcw, Users, X } from 'lucide-react';
 import { Avatar } from '@/components/ui/Avatar';
 import { Badge } from '@/components/ui/Badge';
 import { LoadingState, StateMessage } from '@/components/ui/StateMessage';
@@ -22,6 +22,7 @@ function badge(status: AttendanceSession['status']) {
     case 'SUBMITTED': return <Badge variant="info">Awaiting review</Badge>;
     case 'REVIEWED': return <Badge variant="success">Reviewed</Badge>;
     case 'LOCKED': return <Badge variant="neutral">Locked · read-only</Badge>;
+    case 'CANCELLED': return <Badge variant="danger">Cancelled · read-only</Badge>;
   }
 }
 
@@ -35,7 +36,7 @@ function actorLabel(actor: AttendanceSession['submittedBy'], id?: string | null)
 
 export default function AdminAttendanceSessionDetailsPage() {
   const { id } = useParams<{ id: string }>();
-  const { accessToken } = useAuth();
+  const { accessToken, profile } = useAuth();
   const [session, setSession] = useState<AttendanceSession | null>(null);
   const [rows, setRows] = useState<AttendanceRow[]>([]);
   const [currentRosterSize, setCurrentRosterSize] = useState<number | null>(null);
@@ -43,6 +44,9 @@ export default function AdminAttendanceSessionDetailsPage() {
   const [error, setError] = useState<string | null>(null);
   const [reviewNotes, setReviewNotes] = useState('');
   const [reviewing, setReviewing] = useState(false);
+  const [cancellationReason, setCancellationReason] = useState('');
+  const [cancelConfirming, setCancelConfirming] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -110,6 +114,27 @@ export default function AdminAttendanceSessionDetailsPage() {
     }
   }
 
+  async function cancelSession() {
+    if (!accessToken || !session || session.status !== 'OPEN' || cancelling) return;
+    const reason = cancellationReason.trim();
+    if (!reason) {
+      setFeedback({ tone: 'error', message: 'A cancellation reason is required.' });
+      return;
+    }
+    setCancelling(true);
+    setFeedback(null);
+    try {
+      await attendanceApi.cancel(accessToken, session.id, reason);
+      setCancelConfirming(false);
+      setFeedback({ tone: 'success', message: 'Attendance session cancelled. Existing attendance marks were preserved.' });
+      await load();
+    } catch (failure) {
+      setFeedback({ tone: 'error', message: failure instanceof ApiError ? failure.message : 'Could not cancel the attendance session.' });
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   if (loading) return <LoadingState label="Loading attendance session..." />;
   if (error) return <StateMessage tone="error" title="Attendance session unavailable" description={error} action={<button type="button" onClick={() => void load()} className="text-sm font-semibold text-primary">Try again</button>} />;
   if (!session) return null;
@@ -149,12 +174,16 @@ export default function AdminAttendanceSessionDetailsPage() {
         <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-text-secondary">
           {session.submittedAt && <span>Submitted {new Date(session.submittedAt).toLocaleString()}{actorLabel(session.submittedBy, session.submittedById) ? ` · ${actorLabel(session.submittedBy, session.submittedById)}` : ''}</span>}
           {session.reviewedAt && <span>Reviewed {new Date(session.reviewedAt).toLocaleString()}{actorLabel(session.reviewedBy, session.reviewedById) ? ` · ${actorLabel(session.reviewedBy, session.reviewedById)}` : ''}</span>}
+          {session.cancelledAt && <span>Cancelled {new Date(session.cancelledAt).toLocaleString()}{actorLabel(session.cancelledBy ?? null, session.cancelledById) ? ` · ${actorLabel(session.cancelledBy ?? null, session.cancelledById)}` : ''}</span>}
         </div>
+        {session.status === 'CANCELLED' && session.cancellationReason && <p className="mt-3 rounded-[9px] bg-[#F8F6F4] px-3 py-2 text-sm text-text-secondary">Cancellation reason: {session.cancellationReason}</p>}
       </header>
 
       {session.status !== 'OPEN' && (
         <p className="rounded-[10px] border border-[#E6E0DC] bg-white px-4 py-3 text-xs leading-5 text-text-secondary">
-          Completed sessions retain their submitted records. The schema does not snapshot the historical roster, so unmarked members are not inferred from today's membership.
+          {session.status === 'CANCELLED'
+            ? 'This session was cancelled. Its existing attendance marks remain preserved and the session cannot be edited or reopened.'
+            : 'Completed sessions retain their submitted records. The schema does not snapshot the historical roster, so unmarked members are not inferred from today’s membership.'}
         </p>
       )}
 
@@ -196,6 +225,26 @@ export default function AdminAttendanceSessionDetailsPage() {
       </section>
 
       {feedback && <p role={feedback.tone === 'error' ? 'alert' : 'status'} className={`rounded-[10px] px-4 py-3 text-sm ${feedback.tone === 'success' ? 'bg-[#EAF7EF] text-success' : 'bg-[#FFF1F0] text-danger'}`}>{feedback.message}</p>}
+
+      {session.status === 'OPEN' && profile?.permissions?.includes('attendance:cancel') && (
+        <section className="rounded-[14px] border border-[#F0D8D6] bg-white p-4 shadow-[0_1px_2px_rgba(28,20,16,0.04)] sm:p-5">
+          {!cancelConfirming ? (
+            <button type="button" onClick={() => setCancelConfirming(true)} className="inline-flex min-h-10 items-center gap-2 rounded-[9px] border border-[#F0D8D6] px-4 text-sm font-semibold text-danger"><Ban size={15} /> Cancel open session</button>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-sm font-semibold text-text-primary">Cancel this session? Existing attendance marks will be kept. This action cannot be undone.</p>
+              <label className="block text-xs font-semibold text-text-secondary">
+                Reason (required)
+                <textarea maxLength={1000} rows={3} value={cancellationReason} onChange={(event) => setCancellationReason(event.target.value)} disabled={cancelling} className="mt-1 w-full rounded-[9px] border border-[#E6E0DC] px-3 py-2 text-sm font-normal text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/15" />
+              </label>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setCancelConfirming(false)} disabled={cancelling} className="h-9 rounded-[8px] border border-[#E6E0DC] px-3 text-xs font-semibold">Keep open</button>
+                <button type="button" onClick={() => void cancelSession()} disabled={cancelling || !cancellationReason.trim()} className="h-9 rounded-[8px] bg-danger px-3 text-xs font-semibold text-white disabled:opacity-50">{cancelling ? 'Cancelling…' : 'Confirm cancellation'}</button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {session.status === 'SUBMITTED' && (
         <section className="rounded-[14px] border border-[#EBE7E4] bg-white p-4 shadow-[0_1px_2px_rgba(28,20,16,0.04)] sm:p-5">

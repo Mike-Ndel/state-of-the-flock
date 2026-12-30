@@ -2,8 +2,10 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateBacentaDto } from './dto/create-bacenta.dto';
 import { UpdateBacentaDto } from './dto/update-bacenta.dto';
+import { DeactivateBacentaDto } from './dto/deactivate-bacenta.dto';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 import { bacentaWhereForScope, assertInScope } from '../../common/scope/scope.util';
+import { cancelLockedOpenAttendanceSession, normalizedCancellationReason } from '../attendance/attendance-session-cancellation';
 
 @Injectable()
 export class BacentasService {
@@ -174,7 +176,25 @@ export class BacentasService {
     });
   }
 
-  async deactivate(id: string, actorId: string) {
+  async closurePreview(id: string) {
+    const bacenta = await this.prisma.bacenta.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        name: true,
+        isActive: true,
+        attendanceSessions: {
+          where: { status: 'OPEN' },
+          orderBy: [{ sundayDate: 'asc' }, { id: 'asc' }],
+          select: { id: true, sundayDate: true, _count: { select: { records: true } } },
+        },
+      },
+    });
+    if (!bacenta) throw new NotFoundException(`Bacenta ${id} does not exist.`);
+    return bacenta;
+  }
+
+  async deactivate(id: string, actorId: string, dto: DeactivateBacentaDto = {}) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM bacentas WHERE id = ${id} FOR UPDATE`;
       const bacenta = await tx.bacenta.findUnique({
@@ -186,10 +206,44 @@ export class BacentasService {
         },
       });
       if (!bacenta) throw new NotFoundException(`Bacenta ${id} does not exist.`);
-      if (!bacenta.isActive) return bacenta;
-      if (bacenta.people.length || bacenta.users.length) {
+      const lockedOpenSessions = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM attendance_sessions
+        WHERE "bacentaId" = ${id} AND status = 'OPEN'::"SessionStatus"
+        ORDER BY "sundayDate", id
+        FOR UPDATE
+      `;
+      const openSessions = lockedOpenSessions.length
+        ? await tx.attendanceSession.findMany({
+            where: { bacentaId: id, status: 'OPEN' },
+            orderBy: [{ sundayDate: 'asc' }, { id: 'asc' }],
+          })
+        : [];
+      const currentIds = openSessions.map((session: any) => session.id);
+      const expectedIds = [...(dto.expectedOpenSessionIds ?? [])].sort();
+      const sortedCurrentIds = [...currentIds].sort();
+      if (expectedIds.length !== sortedCurrentIds.length || expectedIds.some((sessionId, index) => sessionId !== sortedCurrentIds[index])) {
+        throw new ConflictException('Open attendance sessions changed after the closure preview. Refresh and review the sessions again.');
+      }
+
+      if (bacenta.isActive && (bacenta.people.length || bacenta.users.length)) {
         throw new ConflictException('Reassign the Bacenta members and deactivate its active Leader accounts before closing it.');
       }
+
+      let cancellationReason: string | undefined;
+      if (openSessions.length) {
+        if (dto.confirmOpenSessionCancellation !== true) {
+          throw new BadRequestException('Explicitly confirm cancellation of the listed open attendance sessions before closing this Bacenta.');
+        }
+        cancellationReason = normalizedCancellationReason(dto.cancellationReason);
+        const cancelledAt = new Date();
+        for (const session of openSessions) {
+          await cancelLockedOpenAttendanceSession(tx, session, actorId, cancellationReason, cancelledAt);
+        }
+      }
+
+      // This also supports safe remediation of open sessions left behind by an
+      // older deployment after the Bacenta had already been deactivated.
+      if (!bacenta.isActive) return bacenta;
 
       const updated = await tx.bacenta.update({ where: { id }, data: { isActive: false } });
       const event = await tx.orgEvent.create({
@@ -205,7 +259,13 @@ export class BacentasService {
         data: { bacentaId: id, orgEventId: event.id, role: 'AFFECTED' },
       });
       await tx.auditLog.create({
-        data: { userId: actorId, action: 'BACENTA_DEACTIVATED', entityType: 'Bacenta', entityId: id, metadata: { name: bacenta.name } },
+        data: {
+          userId: actorId,
+          action: 'BACENTA_DEACTIVATED',
+          entityType: 'Bacenta',
+          entityId: id,
+          metadata: { name: bacenta.name, cancelledSessionIds: currentIds, cancellationReason: cancellationReason ?? null },
+        },
       });
       return updated;
     });

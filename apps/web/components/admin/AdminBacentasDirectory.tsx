@@ -6,7 +6,7 @@ import { Ban, Check, ChevronRight, MapPin, Pencil, Plus, Search, X } from 'lucid
 import { Badge } from '@/components/ui/Badge';
 import { LoadingState, StateMessage } from '@/components/ui/StateMessage';
 import { useAuth } from '@/lib/auth-context';
-import { ApiError, Bacenta, Governor, bacentasApi, governorsApi } from '@/lib/api-client';
+import { ApiError, Bacenta, BacentaClosurePreview, Governor, bacentasApi, governorsApi } from '@/lib/api-client';
 
 type StatusFilter = 'ALL' | 'ACTIVE' | 'INACTIVE';
 
@@ -40,6 +40,10 @@ export default function AdminBacentasDirectory() {
   const [editingGovernorId, setEditingGovernorId] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
+  const [closurePreview, setClosurePreview] = useState<BacentaClosurePreview | null>(null);
+  const [closurePreviewLoading, setClosurePreviewLoading] = useState(false);
+  const [cancelSessionsConfirmed, setCancelSessionsConfirmed] = useState(false);
+  const [cancellationReason, setCancellationReason] = useState('');
   const [mutationError, setMutationError] = useState<string | null>(null);
 
   const loadBacentas = useCallback(async () => {
@@ -122,18 +126,54 @@ export default function AdminBacentasDirectory() {
   }
 
   async function deactivate(bacenta: Bacenta) {
-    if (!accessToken || deactivatingId !== bacenta.id) return;
+    if (!accessToken || deactivatingId !== bacenta.id || closurePreview?.id !== bacenta.id) return;
+    const openSessions = closurePreview.attendanceSessions;
+    const reason = cancellationReason.trim();
+    if (openSessions.length && (!cancelSessionsConfirmed || !reason)) return;
     setSavingId(bacenta.id);
     setMutationError(null);
     try {
-      await bacentasApi.deactivate(accessToken, bacenta.id);
+      await bacentasApi.deactivate(accessToken, bacenta.id, {
+        expectedOpenSessionIds: openSessions.map((session) => session.id),
+        confirmOpenSessionCancellation: openSessions.length ? cancelSessionsConfirmed : false,
+        cancellationReason: openSessions.length ? reason : undefined,
+      });
       setDeactivatingId(null);
-      setMessage('Bacenta closed. Attendance and organization history remain available.');
+      setClosurePreview(null);
+      setCancelSessionsConfirmed(false);
+      setCancellationReason('');
+      setMessage(openSessions.length
+        ? `Bacenta closed. ${openSessions.length} open attendance session${openSessions.length === 1 ? ' was' : 's were'} cancelled; attendance marks and organization history remain available.`
+        : 'Bacenta closed. Attendance and organization history remain available.');
       await loadBacentas();
     } catch (failure) {
       setMutationError(failure instanceof ApiError ? failure.message : 'Could not close this Bacenta.');
     } finally {
       setSavingId(null);
+    }
+  }
+
+  async function toggleClosurePreview(bacenta: Bacenta) {
+    if (!accessToken || closurePreviewLoading) return;
+    if (deactivatingId === bacenta.id) {
+      setDeactivatingId(null);
+      setClosurePreview(null);
+      setCancelSessionsConfirmed(false);
+      setCancellationReason('');
+      setMutationError(null);
+      return;
+    }
+    setClosurePreviewLoading(true);
+    setMutationError(null);
+    try {
+      setClosurePreview(await bacentasApi.closurePreview(accessToken, bacenta.id));
+      setDeactivatingId(bacenta.id);
+      setCancelSessionsConfirmed(false);
+      setCancellationReason('');
+    } catch (failure) {
+      setMutationError(failure instanceof ApiError ? failure.message : 'Could not preview open attendance sessions.');
+    } finally {
+      setClosurePreviewLoading(false);
     }
   }
 
@@ -220,7 +260,7 @@ export default function AdminBacentasDirectory() {
                         )}
                         <span className="inline-flex items-center gap-1"><MapPin size={13} /> {activeMemberCount} members</span>
                         <span>{bacenta._count?.attendanceSessions ?? 0} sessions · latest {dateLabel(latestSession?.sundayDate)}</span>
-                        {latestSession && <span>Latest status: {latestSession.status}</span>}
+                        {latestSession && <span>Latest status: {latestSession.status === 'CANCELLED' ? 'Cancelled' : latestSession.status}</span>}
                       </div>
                       {editingId === bacenta.id && <p className="mt-2 text-[11px] text-text-secondary">Changing Governor does not move members or attendance records. The current assignment is updated and the reassignment is recorded as organizational history.</p>}
                     </div>
@@ -235,18 +275,36 @@ export default function AdminBacentasDirectory() {
                       ) : bacenta.isActive !== false ? (
                         <>
                           <button type="button" onClick={() => { setEditingId(bacenta.id); setEditingName(bacenta.name); setEditingGovernorId(bacenta.governorId); setDeactivatingId(null); setMutationError(null); }} className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-[#E6E0DC] bg-white px-3 text-xs font-semibold text-text-primary hover:bg-[#F8F6F4]"><Pencil size={14} /> Edit</button>
-                          <button type="button" onClick={() => { setDeactivatingId(deactivatingId === bacenta.id ? null : bacenta.id); setMutationError(null); }} disabled={hasDependents} title={hasDependents ? 'Reassign current members and deactivate active Leader accounts before closing.' : undefined} className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-[#F0D8D6] px-3 text-xs font-semibold text-danger disabled:cursor-not-allowed disabled:opacity-50"><Ban size={14} /> Close Bacenta</button>
+                          <button type="button" onClick={() => void toggleClosurePreview(bacenta)} disabled={hasDependents || closurePreviewLoading} title={hasDependents ? 'Reassign current members and deactivate active Leader accounts before closing.' : undefined} className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-[#F0D8D6] px-3 text-xs font-semibold text-danger disabled:cursor-not-allowed disabled:opacity-50"><Ban size={14} /> {closurePreviewLoading ? 'Loading…' : 'Close Bacenta'}</button>
                         </>
                       ) : null}
                     </div>
                   </div>
                   {hasDependents && bacenta.isActive !== false && <p className="mt-3 text-xs text-text-secondary">Closing is blocked while {activeMemberCount} members or {activeLeaderCount} active Leader accounts remain assigned. Reassign/deactivate those explicitly first.</p>}
-                  {deactivatingId === bacenta.id && (
+                  {deactivatingId === bacenta.id && closurePreview?.id === bacenta.id && (
                     <div className="mt-4 flex flex-col gap-3 rounded-[10px] bg-[#FFF5F4] p-3 sm:flex-row sm:items-center sm:justify-between">
-                      <p className="text-xs text-text-primary">Close <b>{bacenta.name}</b>? Existing attendance and organization history will be retained.</p>
-                      <div className="flex gap-2">
-                        <button type="button" onClick={() => setDeactivatingId(null)} className="h-9 rounded-[8px] border border-[#E6E0DC] bg-white px-3 text-xs font-semibold">Cancel</button>
-                        <button type="button" onClick={() => void deactivate(bacenta)} disabled={savingId === bacenta.id} className="h-9 rounded-[8px] bg-danger px-3 text-xs font-semibold text-white disabled:opacity-50">{savingId === bacenta.id ? 'Closing…' : 'Confirm close'}</button>
+                      <div className="min-w-0 flex-1 space-y-3">
+                        <p className="text-xs text-text-primary">Close <b>{bacenta.name}</b>? Existing attendance marks and organization history will be retained.</p>
+                        {closurePreview.attendanceSessions.length > 0 && (
+                          <div className="space-y-2 rounded-[8px] border border-[#F0D8D6] bg-white p-3">
+                            <p className="text-xs font-semibold text-text-primary">These open sessions will be cancelled:</p>
+                            <ul className="space-y-1 text-xs text-text-secondary">
+                              {closurePreview.attendanceSessions.map((session) => <li key={session.id}>{dateLabel(session.sundayDate)} · {session._count.records} saved mark{session._count.records === 1 ? '' : 's'}</li>)}
+                            </ul>
+                            <label className="flex items-start gap-2 text-xs text-text-primary">
+                              <input type="checkbox" checked={cancelSessionsConfirmed} onChange={(event) => setCancelSessionsConfirmed(event.target.checked)} className="mt-0.5" />
+                              I reviewed these sessions and confirm their cancellation.
+                            </label>
+                            <label className="block text-xs font-semibold text-text-secondary">
+                              Cancellation reason (required)
+                              <textarea maxLength={1000} rows={2} value={cancellationReason} onChange={(event) => setCancellationReason(event.target.value)} className="mt-1 w-full rounded-[8px] border border-[#E6E0DC] px-3 py-2 text-sm font-normal text-text-primary" />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 gap-2">
+                        <button type="button" onClick={() => void toggleClosurePreview(bacenta)} className="h-9 rounded-[8px] border border-[#E6E0DC] bg-white px-3 text-xs font-semibold">Cancel</button>
+                        <button type="button" onClick={() => void deactivate(bacenta)} disabled={savingId === bacenta.id || (closurePreview.attendanceSessions.length > 0 && (!cancelSessionsConfirmed || !cancellationReason.trim()))} className="h-9 rounded-[8px] bg-danger px-3 text-xs font-semibold text-white disabled:opacity-50">{savingId === bacenta.id ? 'Closing…' : 'Confirm close'}</button>
                       </div>
                     </div>
                   )}

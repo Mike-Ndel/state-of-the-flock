@@ -44,7 +44,7 @@ function makeSummary(): AdminDashboardSummary {
       growthPercentage: null,
       growthUnavailableReason: 'Historical membership snapshots are unavailable.',
       pendingReports: 1,
-      sessionCounts: { OPEN: 1, SUBMITTED: 0, REVIEWED: 2, LOCKED: 0 },
+      sessionCounts: { OPEN: 1, SUBMITTED: 0, REVIEWED: 2, LOCKED: 0, CANCELLED: 0 },
       pendingReportsNote: 'Recorded OPEN and SUBMITTED sessions.',
     },
     attendanceTrend: {

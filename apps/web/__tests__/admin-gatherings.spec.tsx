@@ -9,6 +9,7 @@ const mockAttendanceOpenSession = jest.fn();
 const mockAttendanceGet = jest.fn();
 const mockAttendanceRecordMarks = jest.fn();
 const mockAttendanceSubmit = jest.fn();
+const mockAttendanceCancel = jest.fn();
 const mockPeopleList = jest.fn();
 const mockAreasDirectory = jest.fn();
 const mockAreaUpdate = jest.fn();
@@ -21,15 +22,17 @@ const mockGovernorsList = jest.fn();
 const mockBacentasDirectory = jest.fn();
 const mockBacentaUpdate = jest.fn();
 const mockBacentaDeactivate = jest.fn();
+const mockBacentaClosurePreview = jest.fn();
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
   usePathname: () => '/admin/attendance',
   useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({ id: 'session-1' }),
 }));
 
 jest.mock('@/lib/auth-context', () => ({
-  useAuth: () => ({ accessToken: 'test-token', profile: { roleName: 'SUPER_ADMIN' }, loading: false, logout: jest.fn() }),
+  useAuth: () => ({ accessToken: 'test-token', profile: { roleName: 'SUPER_ADMIN', permissions: ['attendance:cancel'] }, loading: false, logout: jest.fn() }),
 }));
 
 jest.mock('@/lib/api-client', () => ({
@@ -48,6 +51,7 @@ jest.mock('@/lib/api-client', () => ({
     get: (...args: unknown[]) => mockAttendanceGet(...args),
     recordMarks: (...args: unknown[]) => mockAttendanceRecordMarks(...args),
     submit: (...args: unknown[]) => mockAttendanceSubmit(...args),
+    cancel: (...args: unknown[]) => mockAttendanceCancel(...args),
   },
   peopleApi: { list: (...args: unknown[]) => mockPeopleList(...args) },
   areasApi: {
@@ -64,6 +68,7 @@ jest.mock('@/lib/api-client', () => ({
   governorsApi: { list: (...args: unknown[]) => mockGovernorsList(...args) },
   bacentasApi: {
     adminDirectory: (...args: unknown[]) => mockBacentasDirectory(...args),
+    closurePreview: (...args: unknown[]) => mockBacentaClosurePreview(...args),
     update: (...args: unknown[]) => mockBacentaUpdate(...args),
     deactivate: (...args: unknown[]) => mockBacentaDeactivate(...args),
   },
@@ -71,6 +76,7 @@ jest.mock('@/lib/api-client', () => ({
 
 import AdminAttendancePage from '@/components/admin/AdminAttendancePage';
 import AdminAttendanceSessionsPage from '@/components/admin/AdminAttendanceSessionsPage';
+import AdminAttendanceSessionDetailsPage from '@/components/admin/AdminAttendanceSessionDetailsPage';
 import MinistriesPage from '@/app/(admin)/admin/ministries/page';
 import AdminBacentasDirectory from '@/components/admin/AdminBacentasDirectory';
 import { AdminOrgUnitsDirectory } from '@/components/admin/AdminOrgUnitsDirectory';
@@ -125,6 +131,7 @@ beforeEach(() => {
     openSessions: 0,
     awaitingReview: 0,
     reviewedSessions: 0,
+    cancelledSessions: 0,
     presentCount: 0,
     absentCount: 0,
     totalMarked: 0,
@@ -146,6 +153,8 @@ beforeEach(() => {
   mockBacentasDirectory.mockResolvedValue([bacenta]);
   mockBacentaUpdate.mockResolvedValue({});
   mockBacentaDeactivate.mockResolvedValue({});
+  mockBacentaClosurePreview.mockResolvedValue({ id: 'b1', name: 'North Bacenta', isActive: true, attendanceSessions: [] });
+  mockAttendanceCancel.mockResolvedValue({});
 });
 
 describe('Gatherings administration', () => {
@@ -166,6 +175,8 @@ describe('Gatherings administration', () => {
       dateFrom: '2026-07-01',
       dateTo: '2026-07-31',
     })));
+    await user.selectOptions(screen.getByLabelText('Session status filter'), 'CANCELLED');
+    await waitFor(() => expect(mockAttendanceDirectory).toHaveBeenLastCalledWith('test-token', expect.objectContaining({ status: 'CANCELLED' })));
     expect(await screen.findByText('No attendance sessions found')).toBeInTheDocument();
   });
 
@@ -332,6 +343,62 @@ describe('Gatherings administration', () => {
     expect(screen.getByRole('button', { name: 'Close Bacenta' })).toBeDisabled();
     expect(screen.getByText(/Closing is blocked while 2 members/)).toBeInTheDocument();
     expect(mockBacentaDeactivate).not.toHaveBeenCalled();
+  });
+
+  it('shows every open session and requires confirmation and a reason before closing a Bacenta', async () => {
+    const user = userEvent.setup();
+    mockBacentasDirectory.mockResolvedValue([{ ...bacenta, _count: { people: 0, attendanceSessions: 2 } }]);
+    mockBacentaClosurePreview.mockResolvedValue({
+      id: 'b1', name: 'North Bacenta', isActive: true,
+      attendanceSessions: [
+        { id: 'session-1', sundayDate: '2026-07-12T00:00:00.000Z', _count: { records: 2 } },
+        { id: 'session-2', sundayDate: '2026-07-19T00:00:00.000Z', _count: { records: 0 } },
+      ],
+    });
+    render(<AdminBacentasDirectory />);
+
+    await screen.findByRole('heading', { name: 'North Bacenta' });
+    await user.click(screen.getByRole('button', { name: 'Close Bacenta' }));
+    expect(await screen.findByText('These open sessions will be cancelled:')).toBeInTheDocument();
+    expect(screen.getByText(/12 Jul 2026 · 2 saved marks/)).toBeInTheDocument();
+    expect(screen.getByText(/19 Jul 2026 · 0 saved marks/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm close' })).toBeDisabled();
+
+    await user.click(screen.getByRole('checkbox', { name: /I reviewed these sessions/ }));
+    await user.type(screen.getByLabelText('Cancellation reason (required)'), 'Bacenta closed');
+    await user.click(screen.getByRole('button', { name: 'Confirm close' }));
+
+    await waitFor(() => expect(mockBacentaDeactivate).toHaveBeenCalledWith('test-token', 'b1', {
+      expectedOpenSessionIds: ['session-1', 'session-2'],
+      confirmOpenSessionCancellation: true,
+      cancellationReason: 'Bacenta closed',
+    }));
+  });
+
+  it('cancels an open session with a required reason and displays its terminal state', async () => {
+    const user = userEvent.setup();
+    const cancelled = {
+      ...openSession,
+      status: 'CANCELLED' as const,
+      cancelledById: 'admin-1',
+      cancelledAt: '2026-12-30T12:00:00.000Z',
+      cancellationReason: 'Bacenta closed',
+    };
+    mockAttendanceGet.mockResolvedValueOnce(openSession).mockResolvedValueOnce(cancelled);
+    mockAttendanceCancel.mockResolvedValue(cancelled);
+    render(<AdminAttendanceSessionDetailsPage />);
+
+    await screen.findByRole('heading', { name: 'North Bacenta' });
+    await user.click(screen.getByRole('button', { name: 'Cancel open session' }));
+    expect(screen.getByRole('button', { name: 'Confirm cancellation' })).toBeDisabled();
+    await user.type(screen.getByLabelText('Reason (required)'), 'Bacenta closed');
+    await user.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+
+    await waitFor(() => expect(mockAttendanceCancel).toHaveBeenCalledWith('test-token', 'session-1', 'Bacenta closed'));
+    expect(await screen.findByText('Cancelled · read-only')).toBeInTheDocument();
+    expect(screen.getByText('Cancellation reason: Bacenta closed')).toBeInTheDocument();
+    expect(screen.getByText('Alice Mbah')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel open session' })).not.toBeInTheDocument();
   });
 
   it('reassigns one Bacenta while preserving its member and attendance attachment', async () => {

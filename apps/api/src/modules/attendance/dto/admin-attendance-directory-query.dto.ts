@@ -1,7 +1,7 @@
 import { Type } from 'class-transformer';
 import { IsDateString, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
-const SESSION_STATUSES = ['OPEN', 'SUBMITTED', 'REVIEWED', 'LOCKED'] as const;
+const SESSION_STATUSES = ['OPEN', 'SUBMITTED', 'REVIEWED', 'LOCKED', 'CANCELLED'] as const;
 
 export class AdminAttendanceDirectoryQueryDto {
   @IsOptional()

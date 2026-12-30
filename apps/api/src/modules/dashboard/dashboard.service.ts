@@ -220,7 +220,7 @@ export class DashboardService {
     const selectedAbsent = selectedRows.reduce((sum, row) => sum + numberValue(row.absentCount), 0);
     const selectedMarked = selectedPresent + selectedAbsent;
 
-    const sessionsByStatus = { OPEN: 0, SUBMITTED: 0, REVIEWED: 0, LOCKED: 0 };
+    const sessionsByStatus = { OPEN: 0, SUBMITTED: 0, REVIEWED: 0, LOCKED: 0, CANCELLED: 0 };
     const bacentaSubmissions = sessions.map((session) => {
       sessionsByStatus[session.status] += 1;
       return {
@@ -449,6 +449,7 @@ function describeActivity(action: string, entityType: string): string {
     ATTENDANCE_SUBMITTED: 'Attendance submitted',
     ATTENDANCE_APPROVED: 'Attendance reviewed',
     ATTENDANCE_RETURNED: 'Attendance returned for correction',
+    ATTENDANCE_CANCELLED: 'Attendance session cancelled',
     FOLLOW_UP_CREATED: 'Follow-up created',
     FOLLOW_UP_UPDATED: 'Follow-up updated',
     FOLLOW_UP_COMPLETED: 'Follow-up completed',

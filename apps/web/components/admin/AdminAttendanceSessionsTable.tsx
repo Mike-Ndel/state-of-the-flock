@@ -13,6 +13,8 @@ function sessionBadge(status: AttendanceSession['status']) {
       return <Badge variant="success">Reviewed</Badge>;
     case 'LOCKED':
       return <Badge variant="neutral">Locked</Badge>;
+    case 'CANCELLED':
+      return <Badge variant="danger">Cancelled</Badge>;
   }
 }
 

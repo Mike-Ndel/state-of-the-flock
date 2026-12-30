@@ -62,8 +62,11 @@ The reviewed release must contain these migrations in order:
 2. `20261209120000_add_migration_source_fingerprints`
 3. `20261210120000_add_follow_up_assignment_and_completion_note`
 4. `20261211200000_revoke_legacy_refresh_sessions`
+5. `20261230120000_add_attendance_session_cancellation`
 
 Migration 4 revokes existing refresh sessions. After it is applied, users must authenticate again. It does not reset passwords or deactivate user accounts.
+
+Migration 5 is additive: it adds the `CANCELLED` session enum value, nullable cancellation actor/time/reason columns, and the `attendance:cancel` permission (granted to `SUPER_ADMIN`). It preserves existing session rows and attendance marks. Deploy the schema migration, then the API, then the web app from the same reviewed revision. Keep the release window controlled until both application services are healthy. The older API can read the expanded schema while no session has been cancelled; after the first cancellation, rolling back to an API build whose Prisma client does not know `CANCELLED` may fail when it reads that session. Do not attempt an enum/column downgrade or delete cancellation history. If an application rollback is needed after cancellations, use only a build that understands `CANCELLED`; schema recovery requires a separately reviewed restore into a verified destination.
 
 Procedure:
 

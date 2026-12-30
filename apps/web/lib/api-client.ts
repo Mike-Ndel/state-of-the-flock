@@ -287,7 +287,7 @@ export interface AdminDashboardSummary {
     growthPercentage: null;
     growthUnavailableReason: string;
     pendingReports: number;
-    sessionCounts: { OPEN: number; SUBMITTED: number; REVIEWED: number; LOCKED: number };
+    sessionCounts: { OPEN: number; SUBMITTED: number; REVIEWED: number; LOCKED: number; CANCELLED: number };
     pendingReportsNote: string;
   };
   attendanceTrend: {
@@ -303,7 +303,7 @@ export interface AdminDashboardSummary {
   bacentaSubmissions: {
     id: string;
     sundayDate: string;
-    status: 'OPEN' | 'SUBMITTED' | 'REVIEWED' | 'LOCKED';
+    status: 'OPEN' | 'SUBMITTED' | 'REVIEWED' | 'LOCKED' | 'CANCELLED';
     markedCount: number;
     bacentaName: string;
     governorName: string;
@@ -423,7 +423,7 @@ export interface AttendanceSession {
   id: string;
   bacentaId: string;
   sundayDate: string;
-  status: 'OPEN' | 'SUBMITTED' | 'REVIEWED' | 'LOCKED';
+  status: 'OPEN' | 'SUBMITTED' | 'REVIEWED' | 'LOCKED' | 'CANCELLED';
   submittedById?: string | null;
   submittedBy?: { id: string; email: string | null; phone: string | null } | null;
   submittedAt: string | null;
@@ -431,6 +431,10 @@ export interface AttendanceSession {
   reviewedBy?: { id: string; email: string | null; phone: string | null } | null;
   reviewedAt: string | null;
   reviewNotes: string | null;
+  cancelledById?: string | null;
+  cancelledBy?: { id: string; email: string | null; phone: string | null } | null;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
   bacenta?: {
     id: string;
     name: string;
@@ -468,6 +472,7 @@ export interface AdminAttendanceSummary {
   openSessions: number;
   awaitingReview: number;
   reviewedSessions: number;
+  cancelledSessions: number;
   presentCount: number;
   absentCount: number;
   totalMarked: number;
@@ -507,6 +512,8 @@ export const attendanceApi = {
     request<unknown>(`/attendance-sessions/${sessionId}/records`, { method: 'POST', accessToken, body: JSON.stringify({ marks }) }),
   submit: (accessToken: string, sessionId: string) =>
     request<AttendanceSession>(`/attendance-sessions/${sessionId}/submit`, { method: 'POST', accessToken }),
+  cancel: (accessToken: string, sessionId: string, reason: string) =>
+    request<AttendanceSession>(`/attendance-sessions/${sessionId}/cancel`, { method: 'POST', accessToken, body: JSON.stringify({ reason }) }),
   review: (accessToken: string, sessionId: string, decision: 'APPROVE' | 'RETURN', reviewNotes?: string) =>
     request<AttendanceSession>(`/attendance-sessions/${sessionId}/review`, { method: 'POST', accessToken, body: JSON.stringify({ decision, reviewNotes }) }),
 };
@@ -603,16 +610,27 @@ export interface Bacenta {
   };
 }
 
+export interface BacentaClosurePreview {
+  id: string;
+  name: string;
+  isActive: boolean;
+  attendanceSessions: { id: string; sundayDate: string; _count: { records: number } }[];
+}
+
 export const bacentasApi = {
   list: (accessToken: string) => request<Bacenta[]>('/bacentas', { accessToken }),
   adminDirectory: (accessToken: string) => request<Bacenta[]>('/bacentas/admin-directory', { accessToken }),
   get: (accessToken: string, id: string) => request<Bacenta>(`/bacentas/${id}`, { accessToken }),
+  closurePreview: (accessToken: string, id: string) => request<BacentaClosurePreview>(`/bacentas/${id}/closure-preview`, { accessToken }),
   create: (accessToken: string, dto: { name: string; governorId: string }) =>
     request<Bacenta>('/bacentas', { method: 'POST', accessToken, body: JSON.stringify(dto) }),
   update: (accessToken: string, id: string, dto: { name?: string; governorId?: string; expectedName: string; expectedGovernorId: string }) =>
     request<Bacenta>(`/bacentas/${id}`, { method: 'PATCH', accessToken, body: JSON.stringify(dto) }),
-  deactivate: (accessToken: string, id: string) =>
-    request<Bacenta>(`/bacentas/${id}/deactivate`, { method: 'POST', accessToken }),
+  deactivate: (accessToken: string, id: string, dto?: {
+    expectedOpenSessionIds?: string[];
+    confirmOpenSessionCancellation?: boolean;
+    cancellationReason?: string;
+  }) => request<Bacenta>(`/bacentas/${id}/deactivate`, { method: 'POST', accessToken, body: JSON.stringify(dto ?? {}) }),
 };
 
 export interface Area {

@@ -77,6 +77,7 @@ function sessionStatus(status: AttendanceSession['status']) {
     case 'SUBMITTED': return <Badge variant="info">Awaiting review</Badge>;
     case 'REVIEWED': return <Badge variant="success">Reviewed</Badge>;
     case 'LOCKED': return <Badge variant="neutral">Locked</Badge>;
+    case 'CANCELLED': return <Badge variant="danger">Cancelled</Badge>;
   }
 }
 
@@ -441,6 +442,7 @@ export default function AdminAttendancePage() {
             <option value="SUBMITTED">Awaiting review</option>
             <option value="REVIEWED">Reviewed</option>
             <option value="LOCKED">Locked (read-only)</option>
+              <option value="CANCELLED">Cancelled</option>
           </select>
         </div>
       </section>
@@ -459,7 +461,7 @@ export default function AdminAttendancePage() {
           {directoryLoading && <span className="text-xs text-text-secondary">Refreshing…</span>}
         </div>
         {summary ? (
-          <div className="grid grid-cols-2 gap-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 xl:grid-cols-7">
             {[
               ['Total present', summary.presentCount.toLocaleString(), 'text-success'],
               ['Total absent', summary.absentCount.toLocaleString(), 'text-danger'],
@@ -467,6 +469,7 @@ export default function AdminAttendancePage() {
               ['Open sessions', summary.openSessions.toLocaleString(), 'text-text-primary'],
               ['Awaiting review', summary.awaitingReview.toLocaleString(), 'text-text-primary'],
               ['Reviewed sessions', summary.reviewedSessions.toLocaleString(), 'text-text-primary'],
+              ['Cancelled sessions', summary.cancelledSessions.toLocaleString(), 'text-text-secondary'],
             ].map(([label, value, tone]) => (
               <article key={label} className="min-h-[104px] rounded-[13px] border border-[#EBE7E4] bg-white p-4 shadow-[0_1px_2px_rgba(28,20,16,0.04)]">
                 <p className="text-xs font-medium text-text-secondary">{label}</p>

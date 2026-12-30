@@ -4,9 +4,11 @@ import { OpenSessionDto } from './dto/open-session.dto';
 import { RecordAttendanceDto } from './dto/record-attendance.dto';
 import { ReviewSessionDto } from './dto/review-session.dto';
 import { AdminAttendanceDirectoryQueryDto } from './dto/admin-attendance-directory-query.dto';
+import { CancelSessionDto } from './dto/cancel-session.dto';
 import { AuthenticatedUser } from '../../common/types/authenticated-user.type';
 import { assertInScope, attendanceSessionWhereForScope } from '../../common/scope/scope.util';
 import { PaginatedResult } from '../../common/types/paginated-result.type';
+import { cancelLockedOpenAttendanceSession, normalizedCancellationReason } from './attendance-session-cancellation';
 import { Prisma } from '@prisma/client';
 
 const ADMIN_DIRECTORY_INCLUDE = {
@@ -79,6 +81,14 @@ export class AttendanceService {
    * this row lock until the surrounding transaction commits or rolls back.
    */
   private async findLockedSessionForUser(tx: any, sessionId: string, actor: AuthenticatedUser) {
+    const [locator] = await tx.$queryRaw<Array<{ bacentaId: string }>>`
+      SELECT "bacentaId" FROM attendance_sessions WHERE id = ${sessionId}
+    `;
+    if (!locator) throw new NotFoundException(`Attendance session ${sessionId} does not exist.`);
+
+    // All session writes acquire locks in Bacenta -> AttendanceSession order.
+    // Bacenta closure uses the same order before transitioning any OPEN sessions.
+    await tx.$queryRaw`SELECT id FROM bacentas WHERE id = ${locator.bacentaId} FOR SHARE`;
     await tx.$queryRaw`SELECT id FROM attendance_sessions WHERE id = ${sessionId} FOR UPDATE`;
 
     const session = await tx.attendanceSession.findUnique({
@@ -93,26 +103,40 @@ export class AttendanceService {
   }
 
   async openSession(dto: OpenSessionDto, actor: AuthenticatedUser) {
-    const bacenta = await this.prisma.bacenta.findUnique({
-      where: { id: dto.bacentaId },
-      include: { governor: { include: { area: true, service: true } } },
+    return this.prisma.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT id FROM bacentas WHERE id = ${dto.bacentaId} FOR SHARE`;
+      const bacenta = await tx.bacenta.findUnique({
+        where: { id: dto.bacentaId },
+        include: { governor: { include: { area: true, service: true } } },
+      });
+      if (!bacenta) throw new NotFoundException(`Bacenta ${dto.bacentaId} does not exist.`);
+
+      assertInScope(actor.scope, { bacentaId: bacenta.id, governorId: bacenta.governorId, areaId: bacenta.governor.areaId });
+      if (!bacenta.isActive || !bacenta.governor.isActive || !bacenta.governor.area.isActive || !bacenta.governor.service.isActive) {
+        throw new ConflictException('An attendance session cannot be opened for an inactive organization.');
+      }
+
+      const sundayDate = new Date(dto.sundayDate);
+
+      // The compound unique key makes this safe under concurrent opens too. The
+      // empty update preserves existing workflow state on retries.
+      const session = await tx.attendanceSession.upsert({
+        where: { bacentaId_sundayDate: { bacentaId: dto.bacentaId, sundayDate } },
+        create: { bacentaId: dto.bacentaId, sundayDate, status: 'OPEN' },
+        update: {},
+      });
+      if (session.status === 'CANCELLED') {
+        throw new ConflictException('This attendance session was cancelled and cannot be reopened.');
+      }
+      return session;
     });
-    if (!bacenta) throw new NotFoundException(`Bacenta ${dto.bacentaId} does not exist.`);
+  }
 
-    assertInScope(actor.scope, { bacentaId: bacenta.id, governorId: bacenta.governorId, areaId: bacenta.governor.areaId });
-    if (!bacenta.isActive || !bacenta.governor.isActive || !bacenta.governor.area.isActive || !bacenta.governor.service.isActive) {
-      throw new ConflictException('An attendance session cannot be opened for an inactive organization.');
-    }
-
-    const sundayDate = new Date(dto.sundayDate);
-
-    // The compound unique key makes this safe under concurrent opens too. The
-    // empty update is deliberate: retries return the existing workflow state
-    // without resetting submitted/reviewed records or metadata.
-    return this.prisma.attendanceSession.upsert({
-      where: { bacentaId_sundayDate: { bacentaId: dto.bacentaId, sundayDate } },
-      create: { bacentaId: dto.bacentaId, sundayDate, status: 'OPEN' },
-      update: {},
+  async cancelSession(sessionId: string, dto: CancelSessionDto, actor: AuthenticatedUser) {
+    const reason = normalizedCancellationReason(dto.reason);
+    return this.prisma.$transaction(async (tx: any) => {
+      const session = await this.findLockedSessionForUser(tx, sessionId, actor);
+      return cancelLockedOpenAttendanceSession(tx, session, actor.userId, reason);
     });
   }
 
@@ -128,7 +152,7 @@ export class AttendanceService {
 
     assertInScope(actor.scope, { bacentaId: session.bacentaId, governorId: session.bacenta.governorId, areaId: session.bacenta.governor.areaId });
 
-    const actorIds = [...new Set([session.submittedById, session.reviewedById].filter((id): id is string => Boolean(id)))];
+    const actorIds = [...new Set([session.submittedById, session.reviewedById, session.cancelledById].filter((id): id is string => Boolean(id)))];
     const isSuperAdmin = actor.roleName === 'SUPER_ADMIN' && actor.scope.type === 'ALL';
     const users = isSuperAdmin && actorIds.length
       ? await this.prisma.user.findMany({
@@ -140,6 +164,7 @@ export class AttendanceService {
       ...session,
       submittedBy: users.find((user) => user.id === session.submittedById) ?? null,
       reviewedBy: users.find((user) => user.id === session.reviewedById) ?? null,
+      cancelledBy: users.find((user) => user.id === session.cancelledById) ?? null,
     };
   }
 
@@ -196,7 +221,7 @@ export class AttendanceService {
       }),
     ]);
 
-    const actorIds = [...new Set(sessions.flatMap((session) => [session.submittedById, session.reviewedById]).filter((id): id is string => Boolean(id)))];
+    const actorIds = [...new Set(sessions.flatMap((session) => [session.submittedById, session.reviewedById, session.cancelledById]).filter((id): id is string => Boolean(id)))];
     const actors = actorIds.length
       ? await this.prisma.user.findMany({
           where: { id: { in: actorIds } },
@@ -212,6 +237,7 @@ export class AttendanceService {
         totalMarked: records.length,
         submittedBy: actors.find((user) => user.id === session.submittedById) ?? null,
         reviewedBy: actors.find((user) => user.id === session.reviewedById) ?? null,
+        cancelledBy: actors.find((user) => user.id === session.cancelledById) ?? null,
       };
     });
     return { items, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
@@ -244,6 +270,7 @@ export class AttendanceService {
       openSessions: statusCounts.OPEN ?? 0,
       awaitingReview: statusCounts.SUBMITTED ?? 0,
       reviewedSessions: statusCounts.REVIEWED ?? 0,
+      cancelledSessions: statusCounts.CANCELLED ?? 0,
       presentCount,
       absentCount,
       totalMarked,

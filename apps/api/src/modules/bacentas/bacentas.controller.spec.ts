@@ -18,6 +18,7 @@ describe('BacentasController management authorization', () => {
 
   it.each([
     BacentasController.prototype.adminDirectory,
+    BacentasController.prototype.closurePreview,
     BacentasController.prototype.update,
     BacentasController.prototype.deactivate,
   ])('requires bacenta:manage for administrative route %s', (handler) => {
